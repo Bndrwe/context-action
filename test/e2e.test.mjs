@@ -57,6 +57,8 @@ test("unit: Vercel branch slug and waiting for the preview", async () => {
 test("unit: plain-English summary of text changes", () => {
   const t = textDiff("# Pricing\nStarter $10\nPro $20\nOld footer", "# Pricing\nStarter $12\nPro $20\n[Team plan](/team)");
   assert.deepStrictEqual(summarizeText(t), ["Changed “Starter $10” → “Starter $12”", "Changed “Old footer” → “Team plan”"]);
+  const big = textDiff("A\nB", "A\nNew 1\nNew 2\nNew 3\nNew 4\nB");
+  assert.deepStrictEqual(summarizeText(big), ["Added 4 lines: “New 1”, “New 2”, “New 3”, …"]);
 });
 
 test("unit: finds every page from repo files and the site map", () => {
