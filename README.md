@@ -71,3 +71,5 @@ Outputs: `changed-count`, `report`.
 ```bash
 npm install && npm test
 ```
+
+<!-- demo run -->
