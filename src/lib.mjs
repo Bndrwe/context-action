@@ -475,7 +475,7 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
       `### \`${r.path}\` · ${r.diff.percent.toFixed(1)}% of the page changed${r.diff.heightChange ? ` · page ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
       "",
       ...(summarizeText(t).length ? ["**What changed**", "", ...summarizeText(t).map((x) => `- ${x}`), ""] : t && !t.lines.length ? ["<sub>No text changed on this page, so this may be animation or a style change.</sub>", ""] : []),
-      ...(r.diff.shots || []).flatMap((sh, i, all) => [
+      ...(t && !t.lines.length ? (r.diff.shots || []).slice(0, 1) : r.diff.shots || []).flatMap((sh, i, all) => [
         `**${all.length > 1 ? `Change ${i + 1} of ${all.length}: ` : ""}${sh.desc || "Changed"}** <sub>${sh.y}px down the page</sub>`,
         "",
         "Production",
@@ -487,7 +487,8 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
         `<img src="${r.images?.[`after-${i}`] || ""}" width="100%">`,
         "",
       ]),
-      ...(r.diff.hiddenChanges > 0 ? [`<sub>${r.diff.hiddenChanges} more change${r.diff.hiddenChanges === 1 ? "" : "s"} further down. Full screenshots are in the run's artifacts.</sub>`, ""] : [])
+      ...(t && !t.lines.length && r.diff.shots?.length > 1 ? [`<sub>${r.diff.shots.length - 1} more spots like this. Full screenshots are in the run's artifacts.</sub>`, ""] : []),
+      ...(r.diff.hiddenChanges > 0 && !(t && !t.lines.length) ? [`<sub>${r.diff.hiddenChanges} more change${r.diff.hiddenChanges === 1 ? "" : "s"} further down. Full screenshots are in the run's artifacts.</sub>`, ""] : [])
     );
     if (t && t.lines.length) {
       L.push(`<details><summary>Text changes (+${t.added} / −${t.removed} lines)</summary>`, "", "```diff", ...t.lines.map((l) => l.slice(0, 200)), ...(t.truncated ? ["…"] : []), "```", "", "</details>", "");
