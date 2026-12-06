@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
-import { diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
+import { vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${s.address().port}`)));
@@ -41,6 +41,17 @@ test("unit: content pushed down by an insertion isn't a change; separate edits a
   assert.ok(d.changes[1].after.y >= 1510, JSON.stringify(d.changes[1]));
   assert.strictEqual(d.shots.length, 2);
   assert.ok(d.percent < 15, String(d.percent));
+});
+
+test("unit: Vercel branch slug and waiting for the preview", async () => {
+  assert.strictEqual(vercelSlug("claude/Project_thread-baqbkz"), "claude-project-thread-baqbkz");
+  let calls = 0;
+  const gh = { repo: "acme/site", req: async (m, u) => { calls++; return u.endsWith("/status") ? { statuses: [{ context: "Vercel", state: calls < 3 ? "pending" : "success" }] } : {}; } };
+  process.env.CVD_POLL_MS = "1";
+  await waitForStatus(gh, "abc1234", "Vercel", 5, () => {});
+  assert.strictEqual(calls, 3);
+  const bad = { repo: "acme/site", req: async () => ({ statuses: [{ context: "Vercel – portfolio", state: "failure" }] }) };
+  await assert.rejects(waitForStatus(bad, "abc1234", "vercel", 5, () => {}), /failed/);
 });
 
 test("unit: textDiff", () => {

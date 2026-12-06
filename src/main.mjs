@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { ContextDev, diffImages, textDiff, parsePages, nextRoutesFromFiles, joinUrl, slug, buildReport, MARKER } from "./lib.mjs";
+import { ContextDev, diffImages, textDiff, parsePages, nextRoutesFromFiles, joinUrl, slug, buildReport, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
 
 const input = (n, d = "") => {
   const v = process.env[`INPUT_${n.toUpperCase()}`];
@@ -70,10 +70,31 @@ async function main() {
     if (ds.state !== "success") return log(`Deployment is ${ds.state}; nothing to compare yet.`);
     if (/prod/i.test(event.deployment?.environment || "") || event.deployment?.production_environment) return log("Production deployment; skipping.");
   }
+  const repo = process.env.GITHUB_REPOSITORY;
+  const gh = new GitHub(input("github-token"), repo, process.env.GITHUB_API_URL);
+  let pr = event.pull_request || null;
+  let prNumber = pr?.number || Number(input("pr-number", "0")) || null;
+  if (!prNumber && event.deployment?.sha) {
+    try { prNumber = (await gh.req("GET", `/repos/${repo}/commits/${event.deployment.sha}/pulls`))?.[0]?.number || null; } catch (e) { log(`Couldn't find the PR for ${event.deployment.sha} (${e.message}).`); }
+  }
+  if (!pr && prNumber) { try { pr = await gh.req("GET", `/repos/${repo}/pulls/${prNumber}`); } catch (e) { log(`Couldn't read PR #${prNumber} (${e.message}).`); } }
+  const sha = pr?.head?.sha || event.deployment?.sha || "";
+  const branch = pr?.head?.ref || event.deployment?.ref || "";
+
   const baseUrl = input("base-url");
-  const previewUrl = input("preview-url") || ds?.environment_url || ds?.target_url || "";
+  let previewUrl = input("preview-url") || ds?.environment_url || ds?.target_url || "";
   if (!baseUrl) throw new Error("base-url is required.");
   if (!previewUrl) throw new Error("preview-url is required (it's only automatic on deployment_status events).");
+  if (/\{(branch|pr|sha)\}/.test(previewUrl)) {
+    if (previewUrl.includes("{branch}") && !branch) throw new Error("preview-url uses {branch}, but this run has no PR branch. Run it on pull_request, or pass pr-number.");
+    previewUrl = previewUrl.replaceAll("{branch}", vercelSlug(branch)).replaceAll("{pr}", String(prNumber || "")).replaceAll("{sha}", sha.slice(0, 7));
+    log(`Preview: ${previewUrl}`);
+    const host = new URL(previewUrl).hostname.split(".")[0];
+    if (host.length > 63) log(`::warning::${host} is longer than 63 characters, so Vercel shortens it and this URL may not exist. Use a shorter branch name or set preview-url directly.`);
+  }
+  const waitFor = input("wait-for");
+  if (waitFor && sha) await waitForStatus(gh, sha, waitFor, Number(input("wait-timeout", "900")), log);
+
   const apiKey = input("context-api-key");
   console.log(`::add-mask::${apiKey}`);
   const threshold = Number(input("threshold", "0.5"));
@@ -86,12 +107,6 @@ async function main() {
   const bypass = input("vercel-bypass-secret");
   if (bypass) { console.log(`::add-mask::${bypass}`); headers = { "x-vercel-protection-bypass": bypass, "x-vercel-set-bypass-cookie": "true", ...headers }; }
 
-  const repo = process.env.GITHUB_REPOSITORY;
-  const gh = new GitHub(input("github-token"), repo, process.env.GITHUB_API_URL);
-  let prNumber = event.pull_request?.number || Number(input("pr-number", "0")) || null;
-  if (!prNumber && event.deployment?.sha) {
-    try { prNumber = (await gh.req("GET", `/repos/${repo}/commits/${event.deployment.sha}/pulls`))?.[0]?.number || null; } catch (e) { log(`Couldn't find the PR for ${event.deployment.sha} (${e.message}).`); }
-  }
 
   let pages = parsePages(input("pages"));
   if (input("detect-pages", "false") === "true" && prNumber) {

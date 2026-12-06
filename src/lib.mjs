@@ -247,6 +247,39 @@ export function textDiff(before, after, maxLines = 25) {
   return { added, removed, lines: lines.slice(0, maxLines), truncated: lines.length > maxLines };
 }
 
+// ---------- Previews ----------
+
+// Vercel's branch alias: lowercase, anything else becomes "-".
+export function vercelSlug(branch) {
+  return branch.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+// Wait until a commit status or check (e.g. "Vercel") passes, so the preview exists before we screenshot it.
+export async function waitForStatus(gh, sha, name, timeoutSec, log = console.log) {
+  const deadline = Date.now() + timeoutSec * 1000;
+  const want = name.toLowerCase();
+  log(`Waiting for "${name}" on ${sha.slice(0, 7)}…`);
+  while (true) {
+    let state = null;
+    try {
+      const st = await gh.req("GET", `/repos/${gh.repo}/commits/${sha}/status`);
+      const s = (st?.statuses || []).find((x) => x.context.toLowerCase().startsWith(want));
+      if (s) state = s.state === "success" ? "success" : s.state === "pending" ? "pending" : "failure";
+    } catch {}
+    if (!state) {
+      try {
+        const cr = await gh.req("GET", `/repos/${gh.repo}/commits/${sha}/check-runs?per_page=100`);
+        const c = (cr?.check_runs || []).find((x) => x.name.toLowerCase().startsWith(want));
+        if (c) state = c.status !== "completed" ? "pending" : c.conclusion === "success" ? "success" : "failure";
+      } catch {}
+    }
+    if (state === "success") return log(`"${name}" passed.`);
+    if (state === "failure") throw new Error(`"${name}" failed on this commit, so there's no preview to compare.`);
+    if (Date.now() > deadline) throw new Error(`Timed out after ${timeoutSec}s waiting for "${name}".`);
+    await new Promise((r) => setTimeout(r, Number(process.env.CVD_POLL_MS || 10000)));
+  }
+}
+
 // ---------- Pages ----------
 
 export function parsePages(text) {

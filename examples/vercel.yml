@@ -1,10 +1,16 @@
 # .github/workflows/visual-diff.yml
-# Compares production with each Vercel preview once it's ready.
 name: Visual diff
-on: deployment_status
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      pr: { description: "PR number to re-check", required: true }
+concurrency: { group: "visual-diff-${{ github.event.pull_request.number || inputs.pr }}", cancel-in-progress: true }
 permissions:
   contents: write        # screenshots go on a visual-diff-assets branch
   pull-requests: write
+  statuses: read         # to wait for Vercel to finish the preview
+  checks: read
 jobs:
   diff:
     runs-on: ubuntu-latest
@@ -13,7 +19,9 @@ jobs:
         with:
           context-api-key: ${{ secrets.CONTEXT_DEV_API_KEY }}
           vercel-bypass-secret: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
-          base-url: https://your-site.com
-          detect-pages: "true"
+          base-url: https://myapp.com
+          preview-url: https://myapp-git-{branch}-myteam.vercel.app
+          wait-for: Vercel
+          pr-number: ${{ inputs.pr }}
           pages: |
             /

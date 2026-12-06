@@ -25,15 +25,22 @@ The comment is updated in place on each run.
 ## Setup (Vercel, about 2 minutes)
 
 1. Get a free [Context.dev](https://context.dev) API key (no card) and add it as a repo secret named `CONTEXT_DEV_API_KEY`.
-2. If your Vercel previews ask you to log in (the default), open your Vercel project → **Settings → Deployment Protection → Protection Bypass for Automation**, click **Add**, and save the secret as a repo secret named `VERCEL_AUTOMATION_BYPASS_SECRET`.
-3. Add `.github/workflows/visual-diff.yml`, changing only `base-url`:
+2. If your Vercel previews ask you to log in (the default), open your Vercel project → **Settings → Deployment Protection → Protection Bypass for Automation**, click **Add** (leave the box empty so Vercel generates it), and save the secret as a repo secret named `VERCEL_AUTOMATION_BYPASS_SECRET`.
+3. Add `.github/workflows/visual-diff.yml`. Change `base-url`, and `myapp` / `myteam` in `preview-url` to match one of your preview links (Vercel's bot comment on any PR shows it):
 
 ```yaml
 name: Visual diff
-on: deployment_status
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      pr: { description: "PR number to re-check", required: true }
+concurrency: { group: "visual-diff-${{ github.event.pull_request.number || inputs.pr }}", cancel-in-progress: true }
 permissions:
   contents: write        # screenshots go on a visual-diff-assets branch
   pull-requests: write
+  statuses: read         # to wait for Vercel to finish the preview
+  checks: read
 jobs:
   diff:
     runs-on: ubuntu-latest
@@ -42,18 +49,20 @@ jobs:
         with:
           context-api-key: ${{ secrets.CONTEXT_DEV_API_KEY }}
           vercel-bypass-secret: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
-          base-url: https://your-site.com
+          base-url: https://myapp.com
+          preview-url: https://myapp-git-{branch}-myteam.vercel.app
+          wait-for: Vercel
+          pr-number: ${{ inputs.pr }}
           pages: |
             /
 ```
 
-When Vercel finishes a preview, the action picks up its URL and its PR on its own and comments there. Production and failed deploys are skipped. Netlify and other hosts that post GitHub deployments work the same way (leave out the Vercel secret).
-
-Workflows triggered by `deployment_status` only run from the default branch, so merge the workflow before testing it on a PR.
+On every PR it waits for Vercel to finish the preview, screenshots both sites, and comments. To re-check a PR, run the workflow from the Actions tab with its number.
 
 ### Other setups
 
-On a plain `pull_request` workflow, pass `preview-url` yourself. For other auth, `preview-headers` takes JSON headers and sends them to the preview only.
+- **Netlify or other hosts that post GitHub deployments:** use `on: deployment_status` and leave out `preview-url`; the action reads the deployment URL and finds the PR itself.
+- **Any other preview:** set `preview-url` directly (it can use `{branch}`, `{pr}` and `{sha}`). For other auth, `preview-headers` takes JSON headers and sends them to the preview only.
 
 ## Inputs
 
@@ -61,7 +70,9 @@ On a plain `pull_request` workflow, pass `preview-url` yourself. For other auth,
 |---|---|---|
 | `context-api-key` | required | Context.dev API key |
 | `base-url` | required | The "before" site, usually production |
-| `preview-url` | deployment URL | The "after" site. Automatic on `deployment_status` events |
+| `preview-url` | deployment URL | The "after" site. Supports `{branch}`, `{pr}`, `{sha}`. Automatic on `deployment_status` events |
+| `wait-for` | empty | Commit status or check to wait for first, e.g. `Vercel` |
+| `wait-timeout` | `900` | Seconds to wait |
 | `pages` | `/` | Paths to compare, one per line |
 | `detect-pages` | `false` | Add routes for Next.js page files changed in the PR (dynamic routes are skipped) |
 | `threshold` | `0.5` | Percent of pixels that must change to count |

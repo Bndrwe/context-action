@@ -13,7 +13,7 @@ inputs:
     description: "The 'before' site, usually production."
     required: true
   preview-url:
-    description: "The 'after' site, usually the PR's preview deployment. On deployment_status events (Vercel, Netlify) it defaults to the deployment's URL."
+    description: "The 'after' site, usually the PR's preview. Can use {branch}, {pr} and {sha}, e.g. https://myapp-git-{branch}-myteam.vercel.app. On deployment_status events it defaults to the deployment's URL."
     required: false
     default: ""
   pr-number:
@@ -44,6 +44,14 @@ inputs:
     description: 'JSON headers sent when capturing the preview, e.g. {"x-vercel-protection-bypass": "..."}.'
     required: false
     default: ""
+  wait-for:
+    description: "Name of a commit status or check to wait for before capturing, e.g. Vercel. Use on pull_request workflows so the preview exists first."
+    required: false
+    default: ""
+  wait-timeout:
+    description: "Seconds to wait for wait-for."
+    required: false
+    default: "900"
   vercel-bypass-secret:
     description: "Vercel 'Protection Bypass for Automation' secret, for protected previews."
     required: false
@@ -94,6 +102,8 @@ runs:
         INPUT_VIEWPORT: ${{ inputs.viewport }}
         INPUT_PREVIEW-HEADERS: ${{ inputs.preview-headers }}
         INPUT_VERCEL-BYPASS-SECRET: ${{ inputs.vercel-bypass-secret }}
+        INPUT_WAIT-FOR: ${{ inputs.wait-for }}
+        INPUT_WAIT-TIMEOUT: ${{ inputs.wait-timeout }}
         INPUT_ASSETS-BRANCH: ${{ inputs.assets-branch }}
         INPUT_FAIL-ON-CHANGE: ${{ inputs.fail-on-change }}
         INPUT_COMMENT: ${{ inputs.comment }}
