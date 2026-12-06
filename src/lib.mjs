@@ -207,9 +207,42 @@ function renderShot(A, B, group, { maxCrop, margin, minWidth }) {
   return {
     count: group.length,
     y: group[0].after.y,
+    desc: group.map(describeChange).join("; "),
     before: renderCrop(A, ca, group.map((c) => ({ x: c.x, y: c.before.y, w: c.w, h: c.before.h }))),
     after: renderCrop(B, cb, group.map((c) => ({ x: c.x, y: c.after.y, w: c.w, h: c.after.h }))),
   };
+}
+
+export function describeChange(c) {
+  const a = c.before.h, b = c.after.h;
+  if (!a) return `New content added (${b}px tall)`;
+  if (!b) return `Content removed (${a}px tall)`;
+  if (b - a > 8) return `Changed, now ${b - a}px taller`;
+  if (a - b > 8) return `Changed, now ${a - b}px shorter`;
+  return "Changed in place";
+}
+
+// Turn the text diff into a short list a person can skim: what was edited, added or removed.
+export function summarizeText(t, max = 8) {
+  if (!t?.lines?.length) return [];
+  const clean = (l) => l.slice(2).replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>*\-\s]+/, "").replace(/[*_`]/g, "").trim();
+  const q = (x) => `“${x.length > 100 ? x.slice(0, 99) + "…" : x}”`;
+  const out = [];
+  const lines = t.lines.filter((l) => clean(l));
+  for (let i = 0; i < lines.length; ) {
+    const del = [], add = [];
+    while (i < lines.length && lines[i].startsWith("- ")) del.push(clean(lines[i++]));
+    while (i < lines.length && lines[i].startsWith("+ ")) add.push(clean(lines[i++]));
+    const n = Math.max(del.length, add.length);
+    for (let k = 0; k < n; k++) {
+      if (del[k] && add[k]) out.push(`Changed ${q(del[k])} → ${q(add[k])}`);
+      else if (add[k]) out.push(`Added ${q(add[k])}`);
+      else out.push(`Removed ${q(del[k])}`);
+    }
+    if (!del.length && !add.length) i++;
+  }
+  const extra = out.length - max + (t.truncated ? 1 : 0);
+  return [...out.slice(0, max), ...(extra > 0 ? [`…and more (see text changes below)`] : [])];
 }
 
 function renderCrop(img, crop, boxes) {
@@ -332,8 +365,10 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
     L.push(
       `### \`${r.path}\` · ${r.diff.percent.toFixed(1)}% of the page changed${r.diff.heightChange ? ` · page ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
       "",
+      ...(summarizeText(t).length ? ["**What changed**", "", ...summarizeText(t).map((x) => `- ${x}`), ""] : []),
       ...(r.diff.shots || []).flatMap((sh, i, all) => [
-        ...(all.length > 1 ? [`**Change ${i + 1} of ${all.length}** <sub>${sh.y}px down the page</sub>`, ""] : []),
+        `**${all.length > 1 ? `Change ${i + 1} of ${all.length}: ` : ""}${sh.desc || "Changed"}** <sub>${sh.y}px down the page</sub>`,
+        "",
         "Production",
         "",
         `<img src="${r.images?.[`before-${i}`] || ""}" width="100%">`,

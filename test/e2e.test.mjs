@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
-import { vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
+import { summarizeText, vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${s.address().port}`)));
@@ -52,6 +52,11 @@ test("unit: Vercel branch slug and waiting for the preview", async () => {
   assert.strictEqual(calls, 3);
   const bad = { repo: "acme/site", req: async () => ({ statuses: [{ context: "Vercel – portfolio", state: "failure" }] }) };
   await assert.rejects(waitForStatus(bad, "abc1234", "vercel", 5, () => {}), /failed/);
+});
+
+test("unit: plain-English summary of text changes", () => {
+  const t = textDiff("# Pricing\nStarter $10\nPro $20\nOld footer", "# Pricing\nStarter $12\nPro $20\n[Team plan](/team)");
+  assert.deepStrictEqual(summarizeText(t), ["Changed “Starter $10” → “Starter $12”", "Changed “Old footer” → “Team plan”"]);
 });
 
 test("unit: textDiff", () => {
@@ -143,6 +148,7 @@ test("e2e: Vercel deployment_status run compares prod vs preview, stores images 
     assert.ok(c.startsWith(MARKER));
     assert.match(c, /\*\*1 of 3\*\* pages look different/);
     assert.match(c, /### `\/pricing` · \d+\.\d% of the page changed · page 60px taller/);
+    assert.match(c, /\*\*What changed\*\*\n\n- Changed “Starter \$10” → “Starter \$12”\n- Added “Team plan”/);
     assert.match(c, /<img src="https:\/\/github\.com\/acme\/site\/raw\/commit1\/pr-7\/99-1\/pricing-1-after\.png"/);
     assert.match(c, /Text changes \(\+2 \/ −1 lines\)/);
     assert.match(c, /\+ Team plan/);
