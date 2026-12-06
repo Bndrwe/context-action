@@ -1,27 +1,19 @@
 # .github/workflows/visual-diff.yml
-# Compares production with the PR's Vercel preview once the preview is ready.
+# Compares production with each Vercel preview once it's ready.
 name: Visual diff
 on: deployment_status
 permissions:
-  contents: write        # stores screenshots on the visual-diff-assets branch
+  contents: write        # screenshots go on a visual-diff-assets branch
   pull-requests: write
 jobs:
   diff:
-    if: github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'Preview'
     runs-on: ubuntu-latest
     steps:
-      - name: Find the PR for this deployment
-        id: pr
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: echo "number=$(gh api repos/${{ github.repository }}/commits/${{ github.event.deployment.sha }}/pulls --jq '.[0].number')" >> "$GITHUB_OUTPUT"
-      - uses: Bndrwe/context-action@v1
+      - uses: Bndrwe/context-action@main
         with:
           context-api-key: ${{ secrets.CONTEXT_DEV_API_KEY }}
-          base-url: https://acme.com
-          preview-url: ${{ github.event.deployment_status.environment_url }}
-          pr-number: ${{ steps.pr.outputs.number }}
+          vercel-bypass-secret: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          base-url: https://your-site.com
           detect-pages: "true"
           pages: |
             /
-            /pricing
