@@ -65,14 +65,82 @@ function pad(png, w, h) {
   return out;
 }
 
-export function diffImages(beforeBuf, afterBuf) {
+export function diffImages(beforeBuf, afterBuf, { cell = 32, maxCrop = 700, margin = 80, minWidth = 800 } = {}) {
   const a = PNG.sync.read(beforeBuf);
   const b = PNG.sync.read(afterBuf);
   const w = Math.max(a.width, b.width);
   const h = Math.max(a.height, b.height);
-  const diff = new PNG({ width: w, height: h });
-  const changed = pixelmatch(pad(a, w, h).data, pad(b, w, h).data, diff.data, w, h, { threshold: 0.1, includeAA: false, alpha: 0.2 });
-  return { percent: (changed / (w * h)) * 100, changedPixels: changed, png: PNG.sync.write(diff), heightChange: b.height - a.height };
+  const A = pad(a, w, h), B = pad(b, w, h);
+  const mask = new PNG({ width: w, height: h });
+  const changed = pixelmatch(A.data, B.data, mask.data, w, h, { threshold: 0.1, includeAA: false, diffMask: true, diffColor: [255, 0, 0], aaColor: [0, 0, 0] });
+  const regions = findRegions(mask, cell);
+  const crop = cropWindow(regions, w, h, { maxCrop, margin, minWidth });
+  return {
+    percent: (changed / (w * h)) * 100,
+    changedPixels: changed,
+    heightChange: b.height - a.height,
+    regions,
+    crop,
+    before: renderCrop(A, crop, regions),
+    after: renderCrop(B, crop, regions),
+  };
+}
+
+// Group changed pixels into boxes: count per grid cell, then join neighbouring cells.
+export function findRegions(mask, cell = 32) {
+  const { width: w, height: h, data } = mask;
+  const cw = Math.ceil(w / cell), ch = Math.ceil(h / cell);
+  const counts = new Uint32Array(cw * ch);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    if (data[i + 3] && data[i] === 255 && data[i + 1] === 0) counts[((y / cell) | 0) * cw + ((x / cell) | 0)]++;
+  }
+  const hot = counts.map((c) => (c > cell * cell * 0.01 ? 1 : 0));
+  const seen = new Uint8Array(cw * ch), out = [];
+  for (let start = 0; start < hot.length; start++) {
+    if (!hot[start] || seen[start]) continue;
+    let x0 = cw, y0 = ch, x1 = 0, y1 = 0, n = 0;
+    const stack = [start]; seen[start] = 1;
+    while (stack.length) {
+      const k = stack.pop(), cx = k % cw, cy = (k / cw) | 0; n++;
+      x0 = Math.min(x0, cx); x1 = Math.max(x1, cx); y0 = Math.min(y0, cy); y1 = Math.max(y1, cy);
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const nx = cx + dx, ny = cy + dy, nk = ny * cw + nx;
+        if (nx >= 0 && ny >= 0 && nx < cw && ny < ch && hot[nk] && !seen[nk]) { seen[nk] = 1; stack.push(nk); }
+      }
+    }
+    if (n >= 2) out.push({ x: x0 * cell, y: y0 * cell, w: Math.min(w, (x1 + 1) * cell) - x0 * cell, h: Math.min(h, (y1 + 1) * cell) - y0 * cell });
+  }
+  return out.sort((p, q) => p.y - q.y || p.x - q.x);
+}
+
+// Crop to the first change on the page (plus nearby ones), with some context, so it's readable at comment size.
+export function cropWindow(regions, w, h, { maxCrop = 700, margin = 80, minWidth = 800 } = {}) {
+  if (!regions.length) return { x: 0, y: 0, w, h: Math.min(h, maxCrop) };
+  const y = Math.max(0, regions[0].y - margin);
+  const near = regions.filter((r) => r.y < y + maxCrop);
+  const end = Math.max(...near.map((r) => r.y + r.h + margin));
+  let x0 = Math.max(0, Math.min(...near.map((r) => r.x)) - margin);
+  let x1 = Math.min(w, Math.max(...near.map((r) => r.x + r.w)) + margin);
+  if (x1 - x0 < minWidth) { const c = (x0 + x1) / 2; x0 = Math.max(0, Math.round(c - minWidth / 2)); x1 = Math.min(w, x0 + minWidth); x0 = Math.max(0, x1 - minWidth); }
+  return { x: x0, y, w: x1 - x0, h: Math.min(h - y, maxCrop, Math.max(end - y, 240)) };
+}
+
+function renderCrop(img, crop, regions) {
+  const out = new PNG({ width: crop.w, height: crop.h });
+  PNG.bitblt(img, out, crop.x, crop.y, crop.w, crop.h, 0, 0);
+  const t = Math.max(3, Math.round(crop.w / 400));
+  const set = (x, y) => { if (x >= 0 && y >= 0 && x < out.width && y < out.height) { const i = (y * out.width + x) * 4; out.data[i] = 235; out.data[i + 1] = 40; out.data[i + 2] = 90; out.data[i + 3] = 255; } };
+  for (const r of regions) {
+    const y0 = r.y - crop.y, y1 = y0 + r.h, x0 = r.x - crop.x, x1 = x0 + r.w;
+    if (y1 < 0 || y0 > crop.h) continue;
+    if (y0 <= 0 && x0 <= 0 && y1 >= crop.h && x1 >= crop.w) continue; // whole view changed: a frame adds nothing
+    for (let k = 0; k < t; k++) {
+      for (let x = x0; x < x1; x++) { set(x, y0 + k); set(x, y1 - 1 - k); }
+      for (let y = y0; y < y1; y++) { set(x0 + k, y); set(x1 - 1 - k, y); }
+    }
+  }
+  return PNG.sync.write(out);
 }
 
 // ---------- Text diff (line-level LCS, fine for page-sized text) ----------
@@ -145,10 +213,15 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
     L.push(
       `### \`${r.path}\` · ${r.diff.percent.toFixed(1)}% of pixels changed${r.diff.heightChange ? ` · page ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
       "",
-      "| Production | Preview | Diff |",
-      "|---|---|---|",
-      `| <img src="${r.images.before}" width="260"> | <img src="${r.images.after}" width="260"> | <img src="${r.images.diff}" width="260"> |`,
-      ""
+      "**Production**",
+      "",
+      `<img src="${r.images.before}" width="100%">`,
+      "",
+      "**Preview**",
+      "",
+      `<img src="${r.images.after}" width="100%">`,
+      "",
+      ...(r.diff.regions ? [`<sub>${r.diff.regions.length} changed area${r.diff.regions.length === 1 ? "" : "s"} boxed${r.diff.crop?.y ? `, cropped to the first change ${r.diff.crop.y}px down the page` : ""}. Full screenshots are in the run's artifacts.</sub>`, ""] : [])
     );
     if (t && t.lines.length) {
       L.push(`<details><summary>Text changes (+${t.added} / −${t.removed} lines)</summary>`, "", "```diff", ...t.lines.map((l) => l.slice(0, 200)), ...(t.truncated ? ["…"] : []), "```", "", "</details>", "");

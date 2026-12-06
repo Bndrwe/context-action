@@ -27,6 +27,9 @@ test("unit: diffImages finds moved block and size change", () => {
   const d = diffImages(a, b);
   assert.ok(d.percent > 5, String(d.percent));
   assert.strictEqual(d.heightChange, 20);
+  assert.ok(d.regions.length >= 1);
+  assert.ok(d.regions.every((r) => r.y < 60), JSON.stringify(d.regions));
+  assert.ok(d.before.length > 0 && d.after.length > 0);
 });
 
 test("unit: textDiff", () => {
@@ -108,22 +111,22 @@ test("e2e: compares prod vs preview, stores images on a branch, comments", async
     assert.strictEqual(prevCall.body.maxAgeMs, 0);
 
     // Only /pricing changed -> 3 images in one orphan commit
-    assert.strictEqual(gh.blobs, 3);
+    assert.strictEqual(gh.blobs, 2);
     assert.deepStrictEqual(gh.commits[0].parents, []);
     assert.strictEqual(gh.refs[0].ref, "refs/heads/visual-diff-assets");
-    assert.deepStrictEqual(gh.trees[0].tree.map((t) => t.path), ["pr-7/99-1/pricing-before.png", "pr-7/99-1/pricing-after.png", "pr-7/99-1/pricing-diff.png"]);
+    assert.deepStrictEqual(gh.trees[0].tree.map((t) => t.path), ["pr-7/99-1/pricing-before.png", "pr-7/99-1/pricing-after.png"]);
 
     const c = gh.comments[0].body;
     assert.ok(c.startsWith(MARKER));
     assert.match(c, /\*\*1 of 3\*\* pages look different/);
     assert.match(c, /### `\/pricing` · \d+\.\d% of pixels changed · page 60px taller/);
-    assert.match(c, /<img src="https:\/\/github\.com\/acme\/site\/raw\/commit1\/pr-7\/99-1\/pricing-diff\.png"/);
+    assert.match(c, /<img src="https:\/\/github\.com\/acme\/site\/raw\/commit1\/pr-7\/99-1\/pricing-after\.png"/);
     assert.match(c, /Text changes \(\+2 \/ −1 lines\)/);
     assert.match(c, /\+ Team plan/);
     assert.match(c, /Unchanged: `\/`/);
     assert.match(c, /Couldn't compare: `\/broken` \(screenshot failed: WEBSITE_NOT_FOUND\)/);
     assert.match(c, /4 credits used/);
-    assert.ok(fs.existsSync(path.join(dir, "shots", "pricing-diff.png")));
+    assert.ok(fs.existsSync(path.join(dir, "shots", "pricing-after-full.png")));
     assert.match(fs.readFileSync(path.join(dir, "out"), "utf8"), /changed-count<<__CVD_EOF__\n1\n/);
     fs.writeFileSync(path.join(here, "..", "sample-comment.md"), c);
   } finally {
