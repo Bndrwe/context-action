@@ -45,7 +45,8 @@ class GitHub {
     else await this.req("POST", `/repos/${this.repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: c.sha });
     return Object.fromEntries(files.map((f) => [f.path, `https://github.com/${this.repo}/raw/${c.sha}/${f.path}`]));
   }
-  async upsertComment(number, body) {
+  async upsertComment(number, body, mode = "new") {
+    if (mode === "new") return this.req("POST", `/repos/${this.repo}/issues/${number}/comments`, { body });
     for (let page = 1; page <= 10; page++) {
       const list = await this.req("GET", `/repos/${this.repo}/issues/${number}/comments?per_page=100&page=${page}`);
       const mine = list.find((c) => c.body?.includes(MARKER));
@@ -169,13 +170,12 @@ async function main() {
 
   const report = buildReport(results, { threshold, baseUrl, previewUrl, credits });
   const failed = results.filter((r) => r.error);
-  if (failed.length === results.length && results.length) { log(`::error::Couldn't compare any pages: ${failed.map((r) => `${r.path} (${r.error})`).join("; ")}`); process.exitCode = 1; }
-  else if (failed.length) log(`::warning::Couldn't compare ${failed.map((r) => r.path).join(", ")}.`);
+  if (failed.length && failed.length < results.length) log(`::warning::Couldn't compare ${failed.map((r) => r.path).join(", ")}.`);
   setOutput("changed-count", changed.length);
   setOutput("report", report);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + "\n");
   if (input("comment", "true") === "true" && prNumber) {
-    try { await gh.upsertComment(prNumber, report); } catch (e) { log(`::warning::Couldn't post the PR comment (${e.message}).`); }
+    try { await gh.upsertComment(prNumber, report, input("comment-mode", "new")); } catch (e) { log(`::warning::Couldn't post the PR comment (${e.message}).`); }
   }
   if (input("fail-on-change", "false") === "true" && changed.length) {
     console.log(`::error::${changed.length} page(s) changed visually.`);

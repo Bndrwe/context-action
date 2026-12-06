@@ -18,7 +18,7 @@ Reviewers see the change without opening the preview, and copy edits (prices, he
 >
 > Unchanged: `/`, `/about`
 
-Content that only moved down because something above it grew isn't counted as a change. The comment is updated in place on each run, and a run where pages couldn't be captured says so instead of showing a pass.
+Content that only moved down because something above it grew isn't counted as a change. Each run posts a fresh comment at the bottom of the PR (set `comment-mode: update` to keep one comment and edit it instead), and a run where pages couldn't be captured says so instead of showing a pass.
 
 ## Setup (Vercel, about 2 minutes)
 
@@ -81,7 +81,8 @@ If a page has a fixed or 3D background, full-page captures repeat it. List those
 | `preview-headers` | empty | JSON headers for the preview only, e.g. a Vercel protection bypass |
 | `assets-branch` | `visual-diff-assets` | Where screenshots are stored |
 | `fail-on-change` | `false` | Fail the job when anything changed |
-| `comment` | `true` | Post or update the PR comment |
+| `comment` | `true` | Post the PR comment |
+| `comment-mode` | `new` | `new` posts a fresh comment each run; `update` edits one comment in place |
 
 Outputs: `changed-count`, `report`.
 

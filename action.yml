@@ -56,6 +56,10 @@ inputs:
     description: "Seconds to wait for wait-for."
     required: false
     default: "900"
+  comment-mode:
+    description: "new: post a fresh comment on each run, so the latest result is at the bottom of the PR. update: keep one comment and edit it in place."
+    required: false
+    default: "new"
   vercel-bypass-secret:
     description: "Vercel 'Protection Bypass for Automation' secret, for protected previews."
     required: false
@@ -112,6 +116,7 @@ runs:
         INPUT_ASSETS-BRANCH: ${{ inputs.assets-branch }}
         INPUT_FAIL-ON-CHANGE: ${{ inputs.fail-on-change }}
         INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_COMMENT-MODE: ${{ inputs.comment-mode }}
         INPUT_GITHUB-TOKEN: ${{ inputs.github-token }}
         CVD_OUT_DIR: ${{ runner.temp }}/context-visual-diff
       run: node "$GITHUB_ACTION_PATH/src/main.mjs"
