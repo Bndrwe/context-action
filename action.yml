@@ -21,9 +21,13 @@ inputs:
     required: false
     default: ""
   pages:
-    description: "Paths to compare, one per line."
+    description: "Paths to compare, one per line. 'auto' (the default) finds every page: routes in the repo, static .html files, and the live site's links via Context.dev Map. Mix both, e.g. auto plus /hidden-page."
     required: false
-    default: "/"
+    default: "auto"
+  viewport-pages:
+    description: "Paths to capture as one screen instead of the full page, one per line. Use it for pages with fixed or 3D backgrounds, where full-page captures repeat the background."
+    required: false
+    default: ""
   detect-pages:
     description: "Also compare routes for Next.js page files changed in the PR (app/ and pages/ routers; dynamic routes skipped)."
     required: false
@@ -95,6 +99,7 @@ runs:
         INPUT_BASE-URL: ${{ inputs.base-url }}
         INPUT_PREVIEW-URL: ${{ inputs.preview-url }}
         INPUT_PAGES: ${{ inputs.pages }}
+        INPUT_VIEWPORT-PAGES: ${{ inputs.viewport-pages }}
         INPUT_PR-NUMBER: ${{ inputs.pr-number }}
         INPUT_DETECT-PAGES: ${{ inputs.detect-pages }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}

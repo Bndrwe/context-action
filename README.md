@@ -53,11 +53,11 @@ jobs:
           preview-url: https://myapp-git-{branch}-myteam.vercel.app
           wait-for: Vercel
           pr-number: ${{ inputs.pr }}
-          pages: |
-            /
 ```
 
-On every PR it waits for Vercel to finish the preview, screenshots both sites, and comments. To re-check a PR, run the workflow from the Actions tab with its number.
+On every PR it waits for Vercel to finish the preview, finds every page (routes in your repo, static `.html` files, and the live site's links via Context.dev Map), screenshots both sites, and comments with a list of what changed and a boxed before/after crop of each change.
+
+If a page has a fixed or 3D background, full-page captures repeat it. List those pages under `viewport-pages` to capture just one screen. To re-check a PR, run the workflow from the Actions tab with its number.
 
 ### Other setups
 
@@ -73,7 +73,8 @@ On every PR it waits for Vercel to finish the preview, screenshots both sites, a
 | `preview-url` | deployment URL | The "after" site. Supports `{branch}`, `{pr}`, `{sha}`. Automatic on `deployment_status` events |
 | `wait-for` | empty | Commit status or check to wait for first, e.g. `Vercel` |
 | `wait-timeout` | `900` | Seconds to wait |
-| `pages` | `/` | Paths to compare, one per line |
+| `pages` | `auto` | Paths to compare, one per line. `auto` finds every page; mix it with extra paths |
+| `viewport-pages` | empty | Pages to capture as one screen (fixed or 3D backgrounds) |
 | `detect-pages` | `false` | Add routes for Next.js page files changed in the PR (dynamic routes are skipped) |
 | `threshold` | `0.5` | Percent of pixels that must change to count |
 | `max-pages` | `10` | Cap per run; each page costs two captures |

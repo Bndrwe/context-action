@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
-import { summarizeText, vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
+import { routesFromRepoFiles, normalizePages, summarizeText, vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${s.address().port}`)));
@@ -57,6 +57,14 @@ test("unit: Vercel branch slug and waiting for the preview", async () => {
 test("unit: plain-English summary of text changes", () => {
   const t = textDiff("# Pricing\nStarter $10\nPro $20\nOld footer", "# Pricing\nStarter $12\nPro $20\n[Team plan](/team)");
   assert.deepStrictEqual(summarizeText(t), ["Changed “Starter $10” → “Starter $12”", "Changed “Old footer” → “Team plan”"]);
+});
+
+test("unit: finds every page from repo files and the site map", () => {
+  assert.deepStrictEqual(routesFromRepoFiles(["app/page.tsx", "app/about/page.tsx", "public/draft-warehouse.html", "public/work/heytea/index.html", "public/404.html", "public/x.png"]).sort(), ["/", "/about", "/draft-warehouse.html", "/work/heytea/"]);
+  assert.deepStrictEqual(
+    normalizePages(["/", "https://acme.com/blog/post", "https://acme.com/about/", "https://other.com/x", "/logo.png", "/api/hi", "/pricing", "/work/heytea/"], "https://acme.com", ["/pricing"]),
+    ["/", "/pricing", "/about", "/blog/post", "/work/heytea"]
+  );
 });
 
 test("unit: textDiff", () => {

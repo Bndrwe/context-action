@@ -13,11 +13,20 @@ export class ContextDev {
   }
 
   // One scrape gives us both the full-page screenshot and the page text.
-  async capture(url) {
+  // Map URLs: every page Context.dev can find on a site.
+  async mapUrls(domain, maxLinks = 100) {
+    const q = new URLSearchParams({ domain, maxLinks: String(maxLinks) });
+    const res = await this.fetch(`${this.baseUrl}/web/urls?${q}`, { headers: { Authorization: `Bearer ${this.apiKey}` } });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Context.dev map ${res.status}${json.error_code ? ` ${json.error_code}` : ""}`);
+    return (json.urls || []).map((u) => (typeof u === "string" ? u : u.url)).filter(Boolean);
+  }
+
+  async capture(url, { fullPage = true } = {}) {
     const body = {
       url,
       formats: { screenshot: true, markdown: true },
-      screenshotParams: { area: "fullPage", format: "png" },
+      screenshotParams: { area: fullPage ? "fullPage" : "viewport", format: "png" },
       markdownParams: { includeLinks: false },
       sharedParams: {
         waitFor: this.waitFor,
@@ -314,6 +323,32 @@ export async function waitForStatus(gh, sha, name, timeoutSec, log = console.log
 }
 
 // ---------- Pages ----------
+
+// Pages a repo serves without guessing: Next.js routes plus static .html files in public/.
+export function routesFromRepoFiles(files) {
+  const routes = new Set(nextRoutesFromFiles(files));
+  for (const f of files) {
+    const m = f.match(/^(?:public|static)\/(.+\.html?)$/);
+    if (!m || /(^|\/)(404|500)\.html?$/.test(m[1])) continue;
+    routes.add("/" + m[1].replace(/(^|\/)index\.html?$/, "$1"));
+  }
+  return [...routes];
+}
+
+// Keep only same-site page paths (no assets or API routes), "/" first, then shallow pages first.
+export function normalizePages(urls, baseUrl, first = []) {
+  const host = new URL(baseUrl).host;
+  const out = new Set();
+  for (const u of [...first, ...urls]) {
+    let path;
+    try { const x = new URL(u, baseUrl); if (x.host !== host) continue; path = x.pathname; } catch { continue; }
+    if (/^\/(api|_next|_vercel)(\/|$)/.test(path) || /\.(?!html?$)[a-z0-9]{2,5}$/i.test(path)) continue;
+    if (path.length > 1) path = path.replace(/\/$/, "") || "/";
+    out.add(path);
+  }
+  const rest = [...out].filter((p) => p !== "/" && !first.includes(p)).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+  return [...new Set([...(out.has("/") ? ["/"] : []), ...first.filter((p) => out.has(p)), ...rest])];
+}
 
 export function parsePages(text) {
   return String(text || "").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));

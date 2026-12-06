@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { ContextDev, diffImages, textDiff, parsePages, nextRoutesFromFiles, joinUrl, slug, buildReport, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
+import { ContextDev, diffImages, textDiff, parsePages, nextRoutesFromFiles, routesFromRepoFiles, normalizePages, joinUrl, slug, buildReport, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
 
 const input = (n, d = "") => {
   const v = process.env[`INPUT_${n.toUpperCase()}`];
@@ -108,23 +108,34 @@ async function main() {
   if (bypass) { console.log(`::add-mask::${bypass}`); headers = { "x-vercel-protection-bypass": bypass, "x-vercel-set-bypass-cookie": "true", ...headers }; }
 
 
-  let pages = parsePages(input("pages"));
-  if (input("detect-pages", "false") === "true" && prNumber) {
-    const detected = nextRoutesFromFiles(await gh.changedFiles(prNumber));
-    log(`Detected routes from changed files: ${detected.join(", ") || "none"}`);
-    pages = [...new Set([...pages, ...detected])];
-  }
-  if (!pages.length) pages = ["/"];
-  if (pages.length > maxPages) { log(`::warning::Comparing the first ${maxPages} of ${pages.length} pages (max-pages).`); pages = pages.slice(0, maxPages); }
-
   const prod = new ContextDev({ apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 } });
   const prev = new ContextDev({ apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 }, headers });
+  const viewportPages = new Set(parsePages(input("viewport-pages")));
+  const listed = parsePages(input("pages", "auto"));
+  let pages = listed.filter((p) => p !== "auto");
+  let changedRoutes = [];
+  if ((input("detect-pages", "false") === "true" || listed.includes("auto")) && prNumber) {
+    try { changedRoutes = routesFromRepoFiles(await gh.changedFiles(prNumber)); } catch (e) { log(`Couldn't list changed files (${e.message}).`); }
+    log(`Pages changed in this PR: ${changedRoutes.join(", ") || "none"}`);
+  }
+  let found = [];
+  if (listed.includes("auto")) {
+    if (sha) {
+      try { found.push(...routesFromRepoFiles((await gh.req("GET", `/repos/${repo}/git/trees/${sha}?recursive=1`)).tree.filter((t) => t.type === "blob").map((t) => t.path))); } catch (e) { log(`Couldn't read the repo's files (${e.message}).`); }
+    }
+    found.push("/");
+    try { found.push(...(await prod.mapUrls(new URL(baseUrl).host))); } catch (e) { log(`Couldn't map ${baseUrl} (${e.message}).`); }
+  }
+  pages = normalizePages([...pages, ...found], baseUrl, [...pages, ...changedRoutes]);
+  log(`Pages to compare: ${pages.join(", ")}`);
+  if (pages.length > maxPages) { log(`::warning::Comparing the first ${maxPages} of ${pages.length} pages (max-pages).`); pages = pages.slice(0, maxPages); }
+
 
   let credits = 0;
   // Free plan allows 2 concurrent requests.
   const results = await pool(pages, 1, async (p) => {
     try {
-      const [a, b] = await Promise.all([prod.capture(joinUrl(baseUrl, p)), prev.capture(joinUrl(previewUrl, p))]);
+      const [a, b] = await Promise.all([prod.capture(joinUrl(baseUrl, p), { fullPage: !viewportPages.has(p) }), prev.capture(joinUrl(previewUrl, p), { fullPage: !viewportPages.has(p) })]);
       credits += (a.credits || 0) + (b.credits || 0);
       if (/Log in to Vercel|vercel\.com\/sso-api|Authentication Required/i.test(b.markdown || "") && !/Log in to Vercel/i.test(a.markdown || "")) {
         throw new Error("the preview shows a Vercel login page. In Vercel go to Settings → Deployment Protection → Protection Bypass for Automation, save it as a repo secret, and set vercel-bypass-secret: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}");

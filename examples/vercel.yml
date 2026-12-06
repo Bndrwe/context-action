@@ -23,5 +23,3 @@ jobs:
           preview-url: https://myapp-git-{branch}-myteam.vercel.app
           wait-for: Vercel
           pr-number: ${{ inputs.pr }}
-          pages: |
-            /
