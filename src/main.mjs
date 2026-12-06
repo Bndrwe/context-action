@@ -126,7 +126,7 @@ async function main() {
   const changed = results.filter((r) => !r.error && r.diff.percent >= threshold);
   if (changed.length) {
     const runDir = `pr-${prNumber || "manual"}/${process.env.GITHUB_RUN_ID || Date.now()}-${process.env.GITHUB_RUN_ATTEMPT || 1}`;
-    const files = changed.flatMap((r) => ["before", "after"].map((k) => ({ key: k, r, path: `${runDir}/${slug(r.path)}-${k}.png`, buffer: r.diff[k] })));
+    const files = changed.flatMap((r) => r.diff.shots.flatMap((sh, i) => ["before", "after"].map((k) => ({ key: `${k}-${i}`, r, path: `${runDir}/${slug(r.path)}-${i + 1}-${k}.png`, buffer: sh[k] }))));
     try {
       const urls = await gh.uploadImages(input("assets-branch", "visual-diff-assets"), files);
       for (const f of files) (f.r.images ||= {})[f.key] = urls[f.path];

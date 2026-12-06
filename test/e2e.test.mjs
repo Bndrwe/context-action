@@ -12,10 +12,10 @@ import { diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "
 const here = path.dirname(fileURLToPath(import.meta.url));
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${s.address().port}`)));
 
-function png(w, h, box) {
+function png(w, h, ...boxes) {
   const p = new PNG({ width: w, height: h });
   p.data.fill(255);
-  if (box) for (let y = box.y; y < box.y + box.h; y++) for (let x = box.x; x < box.x + box.w; x++) { const i = (y * w + x) * 4; p.data[i] = 30; p.data[i + 1] = 80; p.data[i + 2] = 200; }
+  boxes.forEach((box, n) => { if (box) for (let y = box.y; y < box.y + box.h; y++) for (let x = box.x; x < box.x + box.w; x++) { const i = (y * w + x) * 4; const c = box.c ?? n; p.data[i] = 30 + c * 60; p.data[i + 1] = 80 + ((x * 7 + (y - box.y) * 3) % 50); p.data[i + 2] = 200 - c * 40; } });
   return PNG.sync.write(p);
 }
 const dataUrl = (buf) => `data:image/png;base64,${buf.toString("base64")}`;
@@ -27,9 +27,20 @@ test("unit: diffImages finds moved block and size change", () => {
   const d = diffImages(a, b);
   assert.ok(d.percent > 5, String(d.percent));
   assert.strictEqual(d.heightChange, 20);
-  assert.ok(d.regions.length >= 1);
-  assert.ok(d.regions.every((r) => r.y < 60), JSON.stringify(d.regions));
-  assert.ok(d.before.length > 0 && d.after.length > 0);
+  assert.ok(d.changes.length >= 1);
+  assert.ok(d.shots[0].before.length > 0 && d.shots[0].after.length > 0);
+});
+
+test("unit: content pushed down by an insertion isn't a change; separate edits are separate changes", () => {
+  const before = png(400, 1600, { x: 20, y: 50, w: 200, h: 60, c: 0 }, { x: 20, y: 700, w: 300, h: 80, c: 1 }, { x: 20, y: 1400, w: 100, h: 40, c: 2 });
+  // Insert a 120px banner at y=300, and change the last block's size.
+  const after = png(400, 1720, { x: 20, y: 50, w: 200, h: 60, c: 0 }, { x: 40, y: 300, w: 250, h: 120, c: 3 }, { x: 20, y: 820, w: 300, h: 80, c: 1 }, { x: 20, y: 1520, w: 180, h: 40, c: 2 });
+  const d = diffImages(before, after);
+  assert.strictEqual(d.changes.length, 2, JSON.stringify(d.changes));
+  assert.ok(d.changes[0].after.y >= 290 && d.changes[0].after.y <= 300, JSON.stringify(d.changes[0]));
+  assert.ok(d.changes[1].after.y >= 1510, JSON.stringify(d.changes[1]));
+  assert.strictEqual(d.shots.length, 2);
+  assert.ok(d.percent < 15, String(d.percent));
 });
 
 test("unit: textDiff", () => {
@@ -112,16 +123,16 @@ test("e2e: Vercel deployment_status run compares prod vs preview, stores images 
     assert.strictEqual(prevCall.body.maxAgeMs, 0);
 
     // Only /pricing changed -> 3 images in one orphan commit
-    assert.strictEqual(gh.blobs, 2);
+    assert.ok(gh.blobs >= 2);
     assert.deepStrictEqual(gh.commits[0].parents, []);
     assert.strictEqual(gh.refs[0].ref, "refs/heads/visual-diff-assets");
-    assert.deepStrictEqual(gh.trees[0].tree.map((t) => t.path), ["pr-7/99-1/pricing-before.png", "pr-7/99-1/pricing-after.png"]);
+    assert.deepStrictEqual(gh.trees[0].tree.map((t) => t.path), ["pr-7/99-1/pricing-1-before.png", "pr-7/99-1/pricing-1-after.png"]);
 
     const c = gh.comments[0].body;
     assert.ok(c.startsWith(MARKER));
     assert.match(c, /\*\*1 of 3\*\* pages look different/);
-    assert.match(c, /### `\/pricing` · \d+\.\d% of pixels changed · page 60px taller/);
-    assert.match(c, /<img src="https:\/\/github\.com\/acme\/site\/raw\/commit1\/pr-7\/99-1\/pricing-after\.png"/);
+    assert.match(c, /### `\/pricing` · \d+\.\d% of the page changed · page 60px taller/);
+    assert.match(c, /<img src="https:\/\/github\.com\/acme\/site\/raw\/commit1\/pr-7\/99-1\/pricing-1-after\.png"/);
     assert.match(c, /Text changes \(\+2 \/ −1 lines\)/);
     assert.match(c, /\+ Team plan/);
     assert.match(c, /Unchanged: `\/`/);

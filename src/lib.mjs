@@ -65,76 +65,162 @@ function pad(png, w, h) {
   return out;
 }
 
-export function diffImages(beforeBuf, afterBuf, { cell = 32, maxCrop = 700, margin = 80, minWidth = 800 } = {}) {
+// Screenshots are compared row by row first, so content that only moved down (because something above
+// it grew) isn't counted as changed. Each remaining block of changed rows becomes one boxed change.
+export function diffImages(beforeBuf, afterBuf, { maxCrop = 700, margin = 80, minWidth = 800, maxShots = 6, mergeGap = 40 } = {}) {
   const a = PNG.sync.read(beforeBuf);
   const b = PNG.sync.read(afterBuf);
   const w = Math.max(a.width, b.width);
-  const h = Math.max(a.height, b.height);
-  const A = pad(a, w, h), B = pad(b, w, h);
-  const mask = new PNG({ width: w, height: h });
-  const changed = pixelmatch(A.data, B.data, mask.data, w, h, { threshold: 0.1, includeAA: false, diffMask: true, diffColor: [255, 0, 0], aaColor: [0, 0, 0] });
-  const regions = findRegions(mask, cell);
-  const crop = cropWindow(regions, w, h, { maxCrop, margin, minWidth });
+  const A = pad(a, w, a.height), B = pad(b, w, b.height);
+  const hunks = mergeHunks(rowDiff(rowHashes(A), rowHashes(B)), mergeGap);
+
+  const changes = [];
+  for (const h of hunks) {
+    const ha = h.a1 - h.a0, hb = h.b1 - h.b0, H = Math.max(ha, hb);
+    const sa = slice(A, h.a0, ha, H), sb = slice(B, h.b0, hb, H);
+    const mask = new PNG({ width: w, height: H });
+    const px = pixelmatch(sa.data, sb.data, mask.data, w, H, { threshold: 0.1, includeAA: false, diffMask: true, diffColor: [255, 0, 0], aaColor: [0, 0, 0] });
+    if (px < 30) continue; // sub-pixel noise
+    let x0 = w, x1 = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (mask.data[i + 3] && mask.data[i] === 255 && mask.data[i + 1] === 0) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
+    }
+    if (x1 < x0) continue;
+    changes.push({ x: x0, w: x1 - x0 + 1, before: { y: h.a0, h: ha }, after: { y: h.b0, h: hb }, pixels: px });
+  }
+
+  const area = changes.reduce((s, c) => s + c.w * Math.max(c.before.h, c.after.h, 1), 0);
+  const shots = groupShots(changes, maxCrop).slice(0, maxShots).map((group) => renderShot(A, B, group, { maxCrop, margin, minWidth }));
   return {
-    percent: (changed / (w * h)) * 100,
-    changedPixels: changed,
+    percent: (area / (w * Math.max(A.height, B.height))) * 100,
     heightChange: b.height - a.height,
-    regions,
-    crop,
-    before: renderCrop(A, crop, regions),
-    after: renderCrop(B, crop, regions),
+    changes,
+    shots,
+    hiddenChanges: changes.length - shots.reduce((s, sh) => s + sh.count, 0),
   };
 }
 
-// Group changed pixels into boxes: count per grid cell, then join neighbouring cells.
-export function findRegions(mask, cell = 32) {
-  const { width: w, height: h, data } = mask;
-  const cw = Math.ceil(w / cell), ch = Math.ceil(h / cell);
-  const counts = new Uint32Array(cw * ch);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = (y * w + x) * 4;
-    if (data[i + 3] && data[i] === 255 && data[i + 1] === 0) counts[((y / cell) | 0) * cw + ((x / cell) | 0)]++;
-  }
-  const hot = counts.map((c) => (c > cell * cell * 0.01 ? 1 : 0));
-  const seen = new Uint8Array(cw * ch), out = [];
-  for (let start = 0; start < hot.length; start++) {
-    if (!hot[start] || seen[start]) continue;
-    let x0 = cw, y0 = ch, x1 = 0, y1 = 0, n = 0;
-    const stack = [start]; seen[start] = 1;
-    while (stack.length) {
-      const k = stack.pop(), cx = k % cw, cy = (k / cw) | 0; n++;
-      x0 = Math.min(x0, cx); x1 = Math.max(x1, cx); y0 = Math.min(y0, cy); y1 = Math.max(y1, cy);
-      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-        const nx = cx + dx, ny = cy + dy, nk = ny * cw + nx;
-        if (nx >= 0 && ny >= 0 && nx < cw && ny < ch && hot[nk] && !seen[nk]) { seen[nk] = 1; stack.push(nk); }
-      }
+function rowHashes(img) {
+  const { width: w, height: h, data } = img;
+  const out = new Int32Array(h);
+  for (let y = 0; y < h; y++) {
+    let hash = 0x811c9dc5;
+    for (let i = y * w * 4, end = i + w * 4; i < end; i += 4) {
+      hash = Math.imul(hash ^ ((data[i] >> 3) | ((data[i + 1] >> 3) << 5) | ((data[i + 2] >> 3) << 10)), 16777619);
     }
-    if (n >= 2) out.push({ x: x0 * cell, y: y0 * cell, w: Math.min(w, (x1 + 1) * cell) - x0 * cell, h: Math.min(h, (y1 + 1) * cell) - y0 * cell });
+    out[y] = hash;
   }
-  return out.sort((p, q) => p.y - q.y || p.x - q.x);
+  return out;
 }
 
-// Crop to the first change on the page (plus nearby ones), with some context, so it's readable at comment size.
-export function cropWindow(regions, w, h, { maxCrop = 700, margin = 80, minWidth = 800 } = {}) {
-  if (!regions.length) return { x: 0, y: 0, w, h: Math.min(h, maxCrop) };
-  const y = Math.max(0, regions[0].y - margin);
-  const near = regions.filter((r) => r.y < y + maxCrop);
-  const end = Math.max(...near.map((r) => r.y + r.h + margin));
-  let x0 = Math.max(0, Math.min(...near.map((r) => r.x)) - margin);
-  let x1 = Math.min(w, Math.max(...near.map((r) => r.x + r.w)) + margin);
-  if (x1 - x0 < minWidth) { const c = (x0 + x1) / 2; x0 = Math.max(0, Math.round(c - minWidth / 2)); x1 = Math.min(w, x0 + minWidth); x0 = Math.max(0, x1 - minWidth); }
-  return { x: x0, y, w: x1 - x0, h: Math.min(h - y, maxCrop, Math.max(end - y, 240)) };
+// Myers diff over row hashes. Returns the blocks of rows that don't line up: [{a0, a1, b0, b1}].
+export function rowDiff(a, b, maxD = 2500) {
+  let s = 0;
+  while (s < a.length && s < b.length && a[s] === b[s]) s++;
+  let ea = a.length, eb = b.length;
+  while (ea > s && eb > s && a[ea - 1] === b[eb - 1]) { ea--; eb--; }
+  if (s === ea && s === eb) return [];
+  const A = a.subarray(s, ea), B = b.subarray(s, eb);
+  const pairs = myers(A, B, maxD);
+  if (!pairs) return [{ a0: s, a1: ea, b0: s, b1: eb }];
+  const hunks = [];
+  let i = 0, j = 0;
+  for (const [x, y] of [...pairs, [A.length, B.length]]) {
+    if (x > i || y > j) hunks.push({ a0: s + i, a1: s + x, b0: s + j, b1: s + y });
+    i = x + 1; j = y + 1;
+  }
+  return hunks;
 }
 
-function renderCrop(img, crop, regions) {
-  const out = new PNG({ width: crop.w, height: crop.h });
-  PNG.bitblt(img, out, crop.x, crop.y, crop.w, crop.h, 0, 0);
+function myers(a, b, maxD) {
+  const n = a.length, m = b.length, max = n + m, off = max + 1;
+  const v = new Int32Array(2 * max + 3);
+  const trace = [];
+  for (let d = 0; d <= Math.min(max, maxD); d++) {
+    trace.push(v.slice(off - d, off + d + 1));
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) { x++; y++; }
+      v[off + k] = x;
+      if (x >= n && y >= m) return backtrack(trace, d, n, m);
+    }
+  }
+  return null;
+}
+
+function backtrack(trace, D, n, m) {
+  const pairs = [];
+  let x = n, y = m;
+  for (let d = D; d > 0; d--) {
+    const V = trace[d], get = (k) => V[k + d], k = x - y;
+    const prevK = k === -d || (k !== d && get(k - 1) < get(k + 1)) ? k + 1 : k - 1;
+    const prevX = get(prevK), prevY = prevX - prevK;
+    const sx = prevK === k + 1 ? prevX : prevX + 1;
+    while (x > sx) { x--; y--; pairs.push([x, y]); }
+    x = prevX; y = prevY;
+  }
+  while (x > 0 && y > 0) { x--; y--; pairs.push([x, y]); }
+  return pairs.reverse();
+}
+
+function mergeHunks(hunks, gap) {
+  const out = [];
+  for (const h of hunks) {
+    const p = out[out.length - 1];
+    if (p && h.a0 - p.a1 < gap && h.b0 - p.b1 < gap) { p.a1 = h.a1; p.b1 = h.b1; } else out.push({ ...h });
+  }
+  return out;
+}
+
+function slice(img, y, h, H) {
+  const out = new PNG({ width: img.width, height: H });
+  out.data.fill(255);
+  if (h > 0) PNG.bitblt(img, out, 0, y, img.width, h, 0, 0);
+  return out;
+}
+
+function groupShots(changes, maxCrop) {
+  const groups = [];
+  for (const c of changes) {
+    const g = groups[groups.length - 1];
+    if (g && c.after.y + c.after.h - g[0].after.y <= maxCrop && c.before.y + c.before.h - g[0].before.y <= maxCrop) g.push(c);
+    else groups.push([c]);
+  }
+  return groups;
+}
+
+function renderShot(A, B, group, { maxCrop, margin, minWidth }) {
+  const w = A.width;
+  let x0 = Math.max(0, Math.min(...group.map((c) => c.x)) - margin);
+  let x1 = Math.min(w, Math.max(...group.map((c) => c.x + c.w)) + margin);
+  if (x1 - x0 < minWidth) { const c = (x0 + x1) / 2; x1 = Math.min(w, Math.round(c + minWidth / 2)); x0 = Math.max(0, x1 - minWidth); x1 = Math.min(w, x0 + minWidth); }
+  const win = (img, side) => {
+    const top = Math.min(...group.map((c) => c[side].y));
+    const bottom = Math.max(...group.map((c) => c[side].y + c[side].h));
+    const y = Math.max(0, top - margin);
+    const h = Math.min(img.height - y, maxCrop, Math.max(bottom - y + margin, 240));
+    return { x: x0, y, w: x1 - x0, h };
+  };
+  const ca = win(A, "before"), cb = win(B, "after");
+  return {
+    count: group.length,
+    y: group[0].after.y,
+    before: renderCrop(A, ca, group.map((c) => ({ x: c.x, y: c.before.y, w: c.w, h: c.before.h }))),
+    after: renderCrop(B, cb, group.map((c) => ({ x: c.x, y: c.after.y, w: c.w, h: c.after.h }))),
+  };
+}
+
+function renderCrop(img, crop, boxes) {
+  const out = new PNG({ width: crop.w, height: Math.max(1, crop.h) });
+  if (crop.h > 0) PNG.bitblt(img, out, crop.x, crop.y, crop.w, crop.h, 0, 0);
   const t = Math.max(3, Math.round(crop.w / 400));
   const set = (x, y) => { if (x >= 0 && y >= 0 && x < out.width && y < out.height) { const i = (y * out.width + x) * 4; out.data[i] = 235; out.data[i + 1] = 40; out.data[i + 2] = 90; out.data[i + 3] = 255; } };
-  for (const r of regions) {
-    const y0 = r.y - crop.y, y1 = y0 + r.h, x0 = r.x - crop.x, x1 = x0 + r.w;
-    if (y1 < 0 || y0 > crop.h) continue;
-    if (y0 <= 0 && x0 <= 0 && y1 >= crop.h && x1 >= crop.w) continue; // whole view changed: a frame adds nothing
+  for (const r of boxes) {
+    // A zero-height box means rows were added or removed here: draw a marker line.
+    const y0 = r.y - crop.y - (r.h ? 0 : t), y1 = r.y - crop.y + (r.h || t), x0 = r.x - crop.x, x1 = x0 + r.w;
+    if (y0 <= -t && x0 <= 0 && y1 >= crop.h + t && x1 >= crop.w) continue; // whole view changed: a frame adds nothing
     for (let k = 0; k < t; k++) {
       for (let x = x0; x < x1; x++) { set(x, y0 + k); set(x, y1 - 1 - k); }
       for (let y = y0; y < y1; y++) { set(x0 + k, y); set(x1 - 1 - k, y); }
@@ -211,17 +297,20 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
   for (const r of changed) {
     const t = r.text;
     L.push(
-      `### \`${r.path}\` · ${r.diff.percent.toFixed(1)}% of pixels changed${r.diff.heightChange ? ` · page ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
+      `### \`${r.path}\` · ${r.diff.percent.toFixed(1)}% of the page changed${r.diff.heightChange ? ` · page ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
       "",
-      "**Production**",
-      "",
-      `<img src="${r.images.before}" width="100%">`,
-      "",
-      "**Preview**",
-      "",
-      `<img src="${r.images.after}" width="100%">`,
-      "",
-      ...(r.diff.regions ? [`<sub>${r.diff.regions.length} changed area${r.diff.regions.length === 1 ? "" : "s"} boxed${r.diff.crop?.y ? `, cropped to the first change ${r.diff.crop.y}px down the page` : ""}. Full screenshots are in the run's artifacts.</sub>`, ""] : [])
+      ...(r.diff.shots || []).flatMap((sh, i, all) => [
+        ...(all.length > 1 ? [`**Change ${i + 1} of ${all.length}** <sub>${sh.y}px down the page</sub>`, ""] : []),
+        "Production",
+        "",
+        `<img src="${r.images?.[`before-${i}`] || ""}" width="100%">`,
+        "",
+        "Preview",
+        "",
+        `<img src="${r.images?.[`after-${i}`] || ""}" width="100%">`,
+        "",
+      ]),
+      ...(r.diff.hiddenChanges > 0 ? [`<sub>${r.diff.hiddenChanges} more change${r.diff.hiddenChanges === 1 ? "" : "s"} further down. Full screenshots are in the run's artifacts.</sub>`, ""] : [])
     );
     if (t && t.lines.length) {
       L.push(`<details><summary>Text changes (+${t.added} / −${t.removed} lines)</summary>`, "", "```diff", ...t.lines.map((l) => l.slice(0, 200)), ...(t.truncated ? ["…"] : []), "```", "", "</details>", "");
