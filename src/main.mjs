@@ -64,9 +64,16 @@ async function pool(items, n, fn) {
 }
 
 async function main() {
+  const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
+  const ds = event.deployment_status;
+  if (ds && !input("preview-url")) {
+    if (ds.state !== "success") return log(`Deployment is ${ds.state}; nothing to compare yet.`);
+    if (/prod/i.test(event.deployment?.environment || "") || event.deployment?.production_environment) return log("Production deployment; skipping.");
+  }
   const baseUrl = input("base-url");
-  const previewUrl = input("preview-url");
-  if (!baseUrl || !previewUrl) throw new Error("base-url and preview-url are required.");
+  const previewUrl = input("preview-url") || ds?.environment_url || ds?.target_url || "";
+  if (!baseUrl) throw new Error("base-url is required.");
+  if (!previewUrl) throw new Error("preview-url is required (it's only automatic on deployment_status events).");
   const apiKey = input("context-api-key");
   console.log(`::add-mask::${apiKey}`);
   const threshold = Number(input("threshold", "0.5"));
@@ -76,11 +83,15 @@ async function main() {
   if (input("preview-headers")) {
     try { headers = JSON.parse(input("preview-headers")); } catch { throw new Error("preview-headers must be a JSON object."); }
   }
+  const bypass = input("vercel-bypass-secret");
+  if (bypass) { console.log(`::add-mask::${bypass}`); headers = { "x-vercel-protection-bypass": bypass, "x-vercel-set-bypass-cookie": "true", ...headers }; }
 
-  const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
-  const prNumber = event.pull_request?.number || Number(input("pr-number", "0")) || null;
   const repo = process.env.GITHUB_REPOSITORY;
   const gh = new GitHub(input("github-token"), repo, process.env.GITHUB_API_URL);
+  let prNumber = event.pull_request?.number || Number(input("pr-number", "0")) || null;
+  if (!prNumber && event.deployment?.sha) {
+    try { prNumber = (await gh.req("GET", `/repos/${repo}/commits/${event.deployment.sha}/pulls`))?.[0]?.number || null; } catch (e) { log(`Couldn't find the PR for ${event.deployment.sha} (${e.message}).`); }
+  }
 
   let pages = parsePages(input("pages"));
   if (input("detect-pages", "false") === "true" && prNumber) {
@@ -101,7 +112,7 @@ async function main() {
       const [a, b] = await Promise.all([prod.capture(joinUrl(baseUrl, p)), prev.capture(joinUrl(previewUrl, p))]);
       credits += (a.credits || 0) + (b.credits || 0);
       if (/Log in to Vercel|vercel\.com\/sso-api|Authentication Required/i.test(b.markdown || "") && !/Log in to Vercel/i.test(a.markdown || "")) {
-        throw new Error("the preview shows a Vercel login page. In Vercel go to Settings → Deployment Protection → Protection Bypass for Automation, then pass it with preview-headers: '{\"x-vercel-protection-bypass\": \"${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}\"}'");
+        throw new Error("the preview shows a Vercel login page. In Vercel go to Settings → Deployment Protection → Protection Bypass for Automation, save it as a repo secret, and set vercel-bypass-secret: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}");
       }
       const diff = diffImages(a.png, b.png);
       log(`${p}: ${diff.percent.toFixed(2)}% changed`);

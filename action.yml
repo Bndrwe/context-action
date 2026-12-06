@@ -13,10 +13,11 @@ inputs:
     description: "The 'before' site, usually production."
     required: true
   preview-url:
-    description: "The 'after' site, usually the PR's preview deployment."
-    required: true
+    description: "The 'after' site, usually the PR's preview deployment. On deployment_status events (Vercel, Netlify) it defaults to the deployment's URL."
+    required: false
+    default: ""
   pr-number:
-    description: "PR to comment on. Detected automatically on pull_request events; set it for deployment_status workflows."
+    description: "PR to comment on. Detected automatically on pull_request and deployment_status events."
     required: false
     default: ""
   pages:
@@ -41,6 +42,10 @@ inputs:
     default: "1440x900"
   preview-headers:
     description: 'JSON headers sent when capturing the preview, e.g. {"x-vercel-protection-bypass": "..."}.'
+    required: false
+    default: ""
+  vercel-bypass-secret:
+    description: "Vercel 'Protection Bypass for Automation' secret, for protected previews."
     required: false
     default: ""
   assets-branch:
@@ -88,6 +93,7 @@ runs:
         INPUT_MAX-PAGES: ${{ inputs.max-pages }}
         INPUT_VIEWPORT: ${{ inputs.viewport }}
         INPUT_PREVIEW-HEADERS: ${{ inputs.preview-headers }}
+        INPUT_VERCEL-BYPASS-SECRET: ${{ inputs.vercel-bypass-secret }}
         INPUT_ASSETS-BRANCH: ${{ inputs.assets-branch }}
         INPUT_FAIL-ON-CHANGE: ${{ inputs.fail-on-change }}
         INPUT_COMMENT: ${{ inputs.comment }}

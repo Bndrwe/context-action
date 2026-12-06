@@ -50,7 +50,7 @@ test("unit: empty report", () => {
   assert.match(buildReport([], { threshold: 0.5 }), /No pages to compare/);
 });
 
-test("e2e: compares prod vs preview, stores images on a branch, comments", async () => {
+test("e2e: Vercel deployment_status run compares prod vs preview, stores images on a branch, comments", async () => {
   const shots = {
     "https://acme.com/": png(300, 200, { x: 10, y: 10, w: 50, h: 50 }),
     "https://pr-7.acme.dev/": png(300, 200, { x: 10, y: 10, w: 50, h: 50 }),
@@ -74,6 +74,7 @@ test("e2e: compares prod vs preview, stores images on a branch, comments", async
       const body = b ? JSON.parse(b) : null;
       const send = (o, code = 200) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
       const u = req.url.split("?")[0];
+      if (u === "/repos/acme/site/commits/abc123/pulls") return send([{ number: 7 }]);
       if (u === "/repos/acme/site/pulls/7/files") return send([{ filename: "app/(marketing)/pricing/page.tsx", status: "modified" }, { filename: "README.md", status: "modified" }]);
       if (u === "/repos/acme/site/git/ref/heads/visual-diff-assets") return send({ message: "Not Found" }, 404);
       if (u === "/repos/acme/site/git/blobs") { gh.blobs++; return send({ sha: `blob${gh.blobs}` }); }
@@ -87,15 +88,15 @@ test("e2e: compares prod vs preview, stores images on a branch, comments", async
   });
   const [ctxUrl, ghUrl] = await Promise.all([listen(ctx), listen(github)]);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cvd-"));
-  fs.writeFileSync(path.join(dir, "event.json"), JSON.stringify({ pull_request: { number: 7 } }));
+  fs.writeFileSync(path.join(dir, "event.json"), JSON.stringify({ deployment_status: { state: "success", environment_url: "https://pr-7.acme.dev/" }, deployment: { sha: "abc123", environment: "Preview – site" } }));
   try {
     const r = await new Promise((resolve) => {
       const p = spawn(process.execPath, [path.join(here, "..", "src", "main.mjs")], {
         env: {
           PATH: process.env.PATH, CONTEXT_DEV_API_URL: ctxUrl, GITHUB_API_URL: ghUrl, GITHUB_REPOSITORY: "acme/site", GITHUB_EVENT_PATH: path.join(dir, "event.json"),
           GITHUB_RUN_ID: "99", GITHUB_OUTPUT: path.join(dir, "out"), GITHUB_STEP_SUMMARY: path.join(dir, "summary"), CVD_OUT_DIR: path.join(dir, "shots"),
-          "INPUT_CONTEXT-API-KEY": "ctx_test", "INPUT_BASE-URL": "https://acme.com", "INPUT_PREVIEW-URL": "https://pr-7.acme.dev/",
-          INPUT_PAGES: "/\n/broken", "INPUT_DETECT-PAGES": "true", "INPUT_GITHUB-TOKEN": "gh", "INPUT_PREVIEW-HEADERS": '{"x-vercel-protection-bypass":"s3cret"}',
+          "INPUT_CONTEXT-API-KEY": "ctx_test", "INPUT_BASE-URL": "https://acme.com",
+          INPUT_PAGES: "/\n/broken", "INPUT_DETECT-PAGES": "true", "INPUT_GITHUB-TOKEN": "gh", "INPUT_VERCEL-BYPASS-SECRET": "s3cret",
         },
       });
       let out = ""; p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d)); p.on("close", (code) => resolve({ code, out }));
@@ -105,7 +106,7 @@ test("e2e: compares prod vs preview, stores images on a branch, comments", async
     assert.strictEqual(ctxCalls.length, 6);
     assert.ok(ctxCalls.every((c) => c.auth === "Bearer ctx_test"));
     const prevCall = ctxCalls.find((c) => c.body.url === "https://pr-7.acme.dev/pricing");
-    assert.deepStrictEqual(prevCall.body.sharedParams.headers, { "x-vercel-protection-bypass": "s3cret" });
+    assert.deepStrictEqual(prevCall.body.sharedParams.headers, { "x-vercel-protection-bypass": "s3cret", "x-vercel-set-bypass-cookie": "true" });
     assert.strictEqual(ctxCalls.find((c) => c.body.url === "https://acme.com/pricing").body.sharedParams.headers, undefined, "bypass header only goes to the preview");
     assert.strictEqual(prevCall.body.screenshotParams.area, "fullPage");
     assert.strictEqual(prevCall.body.maxAgeMs, 0);
