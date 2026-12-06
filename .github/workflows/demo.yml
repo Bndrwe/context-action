@@ -1,0 +1,22 @@
+# Demo: compares context.dev today with an archived copy from before the rebrand.
+# Needs a CONTEXT_DEV_API_KEY repository secret. Open any PR (or run it manually) to try it.
+name: Demo
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          context-api-key: ${{ secrets.CONTEXT_DEV_API_KEY }}
+          base-url: https://web.archive.org/web/20260901000000id_/https://www.context.dev
+          preview-url: https://www.context.dev
+          pages: |
+            /
+            /pricing
