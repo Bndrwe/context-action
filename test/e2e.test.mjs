@@ -116,7 +116,7 @@ test("e2e: compares prod vs preview, stores images on a branch, comments", async
     const c = gh.comments[0].body;
     assert.ok(c.startsWith(MARKER));
     assert.match(c, /\*\*1 of 3\*\* pages look different/);
-    assert.match(c, /### `\/pricing` · \d+\.\d% of pixels changed · page \+60px taller/);
+    assert.match(c, /### `\/pricing` · \d+\.\d% of pixels changed · page 60px taller/);
     assert.match(c, /<img src="https:\/\/github\.com\/acme\/site\/raw\/commit1\/pr-7\/99-1\/pricing-diff\.png"/);
     assert.match(c, /Text changes \(\+2 \/ −1 lines\)/);
     assert.match(c, /\+ Team plan/);

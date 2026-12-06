@@ -77,7 +77,7 @@ export function diffImages(beforeBuf, afterBuf) {
 
 // ---------- Text diff (line-level LCS, fine for page-sized text) ----------
 
-export function textDiff(before, after, maxLines = 40) {
+export function textDiff(before, after, maxLines = 25) {
   const norm = (t) => (t || "").split("\n").map((l) => l.trim()).filter(Boolean);
   const A = norm(before), B = norm(after);
   if (A.length * B.length > 4_000_000) return { added: null, removed: null, lines: [] };
@@ -143,7 +143,7 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
   for (const r of changed) {
     const t = r.text;
     L.push(
-      `### \`${r.path}\` · ${r.diff.percent.toFixed(1)}% of pixels changed${r.diff.heightChange ? ` · page ${r.diff.heightChange > 0 ? "+" : ""}${r.diff.heightChange}px taller` : ""}`,
+      `### \`${r.path}\` · ${r.diff.percent.toFixed(1)}% of pixels changed${r.diff.heightChange ? ` · page ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
       "",
       "| Production | Preview | Diff |",
       "|---|---|---|",
