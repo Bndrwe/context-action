@@ -1,0 +1,132 @@
+import test from "node:test";
+import assert from "node:assert";
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { PNG } from "pngjs";
+import { diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${s.address().port}`)));
+
+function png(w, h, box) {
+  const p = new PNG({ width: w, height: h });
+  p.data.fill(255);
+  if (box) for (let y = box.y; y < box.y + box.h; y++) for (let x = box.x; x < box.x + box.w; x++) { const i = (y * w + x) * 4; p.data[i] = 30; p.data[i + 1] = 80; p.data[i + 2] = 200; }
+  return PNG.sync.write(p);
+}
+const dataUrl = (buf) => `data:image/png;base64,${buf.toString("base64")}`;
+
+test("unit: diffImages finds moved block and size change", () => {
+  const a = png(200, 100, { x: 10, y: 10, w: 40, h: 40 });
+  assert.strictEqual(diffImages(a, a).percent, 0);
+  const b = png(200, 120, { x: 100, y: 10, w: 40, h: 40 });
+  const d = diffImages(a, b);
+  assert.ok(d.percent > 5, String(d.percent));
+  assert.strictEqual(d.heightChange, 20);
+});
+
+test("unit: textDiff", () => {
+  const t = textDiff("# Pricing\nStarter $10\nPro $20", "# Pricing\nStarter $12\nPro $20\nTeam $50");
+  assert.deepStrictEqual([...t.lines].sort(), ["+ Starter $12", "+ Team $50", "- Starter $10"]);
+  assert.strictEqual(t.added, 2);
+  assert.strictEqual(t.removed, 1);
+});
+
+test("unit: Next.js route detection", () => {
+  assert.deepStrictEqual(
+    nextRoutesFromFiles(["app/page.tsx", "app/(marketing)/pricing/page.tsx", "src/app/blog/[slug]/page.tsx", "app/docs/layout.tsx", "pages/about.tsx", "pages/index.js", "pages/api/x.ts", "pages/_app.tsx", "README.md"]).sort(),
+    ["/", "/about", "/pricing"]
+  );
+});
+
+test("unit: empty report", () => {
+  assert.match(buildReport([], { threshold: 0.5 }), /No pages to compare/);
+});
+
+test("e2e: compares prod vs preview, stores images on a branch, comments", async () => {
+  const shots = {
+    "https://acme.com/": png(300, 200, { x: 10, y: 10, w: 50, h: 50 }),
+    "https://pr-7.acme.dev/": png(300, 200, { x: 10, y: 10, w: 50, h: 50 }),
+    "https://acme.com/pricing": png(300, 200, { x: 10, y: 10, w: 50, h: 50 }),
+    "https://pr-7.acme.dev/pricing": png(300, 260, { x: 150, y: 10, w: 80, h: 80 }),
+  };
+  const md = { "https://acme.com/pricing": "# Pricing\nStarter $10", "https://pr-7.acme.dev/pricing": "# Pricing\nStarter $12\nTeam plan" };
+  const ctxCalls = [];
+  const ctx = http.createServer((req, res) => {
+    let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => {
+      const body = JSON.parse(b);
+      ctxCalls.push({ auth: req.headers.authorization, body });
+      if (body.url.endsWith("/broken")) { res.writeHead(200); return res.end(JSON.stringify({ screenshot: { requested: true, success: false, error_code: "WEBSITE_NOT_FOUND" } })); }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ url: body.url, screenshot: { requested: true, success: true, data: dataUrl(shots[body.url]) }, markdown: { requested: true, success: true, data: md[body.url] || "# Home" }, key_metadata: { credits_consumed: 1 } }));
+    });
+  });
+  const gh = { blobs: 0, trees: [], commits: [], refs: [], comments: [] };
+  const github = http.createServer((req, res) => {
+    let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => {
+      const body = b ? JSON.parse(b) : null;
+      const send = (o, code = 200) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
+      const u = req.url.split("?")[0];
+      if (u === "/repos/acme/site/pulls/7/files") return send([{ filename: "app/(marketing)/pricing/page.tsx", status: "modified" }, { filename: "README.md", status: "modified" }]);
+      if (u === "/repos/acme/site/git/ref/heads/visual-diff-assets") return send({ message: "Not Found" }, 404);
+      if (u === "/repos/acme/site/git/blobs") { gh.blobs++; return send({ sha: `blob${gh.blobs}` }); }
+      if (u === "/repos/acme/site/git/trees") { gh.trees.push(body); return send({ sha: "tree1" }); }
+      if (u === "/repos/acme/site/git/commits") { gh.commits.push(body); return send({ sha: "commit1" }); }
+      if (u === "/repos/acme/site/git/refs") { gh.refs.push(body); return send({}); }
+      if (u === "/repos/acme/site/issues/7/comments" && req.method === "GET") return send(gh.comments);
+      if (u === "/repos/acme/site/issues/7/comments" && req.method === "POST") { gh.comments.push({ id: 1, body: body.body }); return send({}); }
+      send({ message: "unexpected " + req.method + " " + u }, 500);
+    });
+  });
+  const [ctxUrl, ghUrl] = await Promise.all([listen(ctx), listen(github)]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cvd-"));
+  fs.writeFileSync(path.join(dir, "event.json"), JSON.stringify({ pull_request: { number: 7 } }));
+  try {
+    const r = await new Promise((resolve) => {
+      const p = spawn(process.execPath, [path.join(here, "..", "src", "main.mjs")], {
+        env: {
+          PATH: process.env.PATH, CONTEXT_DEV_API_URL: ctxUrl, GITHUB_API_URL: ghUrl, GITHUB_REPOSITORY: "acme/site", GITHUB_EVENT_PATH: path.join(dir, "event.json"),
+          GITHUB_RUN_ID: "99", GITHUB_OUTPUT: path.join(dir, "out"), GITHUB_STEP_SUMMARY: path.join(dir, "summary"), CVD_OUT_DIR: path.join(dir, "shots"),
+          "INPUT_CONTEXT-API-KEY": "ctx_test", "INPUT_BASE-URL": "https://acme.com", "INPUT_PREVIEW-URL": "https://pr-7.acme.dev/",
+          INPUT_PAGES: "/\n/broken", "INPUT_DETECT-PAGES": "true", "INPUT_GITHUB-TOKEN": "gh", "INPUT_PREVIEW-HEADERS": '{"x-vercel-protection-bypass":"s3cret"}',
+        },
+      });
+      let out = ""; p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d)); p.on("close", (code) => resolve({ code, out }));
+    });
+    assert.strictEqual(r.code, 0, r.out);
+    // 3 pages (/, /broken, detected /pricing) x 2 captures
+    assert.strictEqual(ctxCalls.length, 6);
+    assert.ok(ctxCalls.every((c) => c.auth === "Bearer ctx_test"));
+    const prevCall = ctxCalls.find((c) => c.body.url === "https://pr-7.acme.dev/pricing");
+    assert.deepStrictEqual(prevCall.body.sharedParams.headers, { "x-vercel-protection-bypass": "s3cret" });
+    assert.strictEqual(ctxCalls.find((c) => c.body.url === "https://acme.com/pricing").body.sharedParams.headers, undefined, "bypass header only goes to the preview");
+    assert.strictEqual(prevCall.body.screenshotParams.area, "fullPage");
+    assert.strictEqual(prevCall.body.maxAgeMs, 0);
+
+    // Only /pricing changed -> 3 images in one orphan commit
+    assert.strictEqual(gh.blobs, 3);
+    assert.deepStrictEqual(gh.commits[0].parents, []);
+    assert.strictEqual(gh.refs[0].ref, "refs/heads/visual-diff-assets");
+    assert.deepStrictEqual(gh.trees[0].tree.map((t) => t.path), ["pr-7/99-1/pricing-before.png", "pr-7/99-1/pricing-after.png", "pr-7/99-1/pricing-diff.png"]);
+
+    const c = gh.comments[0].body;
+    assert.ok(c.startsWith(MARKER));
+    assert.match(c, /\*\*1 of 3\*\* pages look different/);
+    assert.match(c, /### `\/pricing` · \d+\.\d% of pixels changed · page \+60px taller/);
+    assert.match(c, /<img src="https:\/\/github\.com\/acme\/site\/raw\/commit1\/pr-7\/99-1\/pricing-diff\.png"/);
+    assert.match(c, /Text changes \(\+2 \/ −1 lines\)/);
+    assert.match(c, /\+ Team plan/);
+    assert.match(c, /Unchanged: `\/`/);
+    assert.match(c, /Couldn't compare: `\/broken` \(screenshot failed: WEBSITE_NOT_FOUND\)/);
+    assert.match(c, /4 credits used/);
+    assert.ok(fs.existsSync(path.join(dir, "shots", "pricing-diff.png")));
+    assert.match(fs.readFileSync(path.join(dir, "out"), "utf8"), /changed-count<<__CVD_EOF__\n1\n/);
+    fs.writeFileSync(path.join(here, "..", "sample-comment.md"), c);
+  } finally {
+    ctx.close(); github.close();
+  }
+});

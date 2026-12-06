@@ -1,0 +1,103 @@
+name: "Context.dev Visual Diff"
+description: "Before/after screenshots and text changes for the pages a PR touches, powered by Context.dev"
+author: "Bndrwe"
+branding:
+  icon: "image"
+  color: "orange"
+
+inputs:
+  context-api-key:
+    description: "Context.dev API key (free, no card). Store it as a secret."
+    required: true
+  base-url:
+    description: "The 'before' site, usually production."
+    required: true
+  preview-url:
+    description: "The 'after' site, usually the PR's preview deployment."
+    required: true
+  pr-number:
+    description: "PR to comment on. Detected automatically on pull_request events; set it for deployment_status workflows."
+    required: false
+    default: ""
+  pages:
+    description: "Paths to compare, one per line."
+    required: false
+    default: "/"
+  detect-pages:
+    description: "Also compare routes for Next.js page files changed in the PR (app/ and pages/ routers; dynamic routes skipped)."
+    required: false
+    default: "false"
+  threshold:
+    description: "Percent of pixels that must change before a page counts as changed."
+    required: false
+    default: "0.5"
+  max-pages:
+    description: "Maximum pages per run (each page costs two captures)."
+    required: false
+    default: "10"
+  viewport:
+    description: "Viewport as WIDTHxHEIGHT."
+    required: false
+    default: "1440x900"
+  preview-headers:
+    description: 'JSON headers sent when capturing the preview, e.g. {"x-vercel-protection-bypass": "..."}.'
+    required: false
+    default: ""
+  assets-branch:
+    description: "Branch where screenshots are stored so the PR comment can show them."
+    required: false
+    default: "visual-diff-assets"
+  fail-on-change:
+    description: "Fail the job when any page changed (for visual regression gating)."
+    required: false
+    default: "false"
+  comment:
+    description: "Post or update a sticky PR comment."
+    required: false
+    default: "true"
+  github-token:
+    description: "Token for reading the PR, storing screenshots and commenting."
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  changed-count:
+    description: "Number of pages that changed."
+    value: ${{ steps.run.outputs.changed-count }}
+  report:
+    description: "Markdown report."
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install dependencies
+      shell: bash
+      run: npm ci --omit=dev --no-audit --no-fund --prefix "$GITHUB_ACTION_PATH" > /dev/null
+    - name: Compare pages
+      id: run
+      shell: bash
+      env:
+        INPUT_CONTEXT-API-KEY: ${{ inputs.context-api-key }}
+        INPUT_BASE-URL: ${{ inputs.base-url }}
+        INPUT_PREVIEW-URL: ${{ inputs.preview-url }}
+        INPUT_PAGES: ${{ inputs.pages }}
+        INPUT_PR-NUMBER: ${{ inputs.pr-number }}
+        INPUT_DETECT-PAGES: ${{ inputs.detect-pages }}
+        INPUT_THRESHOLD: ${{ inputs.threshold }}
+        INPUT_MAX-PAGES: ${{ inputs.max-pages }}
+        INPUT_VIEWPORT: ${{ inputs.viewport }}
+        INPUT_PREVIEW-HEADERS: ${{ inputs.preview-headers }}
+        INPUT_ASSETS-BRANCH: ${{ inputs.assets-branch }}
+        INPUT_FAIL-ON-CHANGE: ${{ inputs.fail-on-change }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_GITHUB-TOKEN: ${{ inputs.github-token }}
+        CVD_OUT_DIR: ${{ runner.temp }}/context-visual-diff
+      run: node "$GITHUB_ACTION_PATH/src/main.mjs"
+    - name: Upload screenshots
+      if: always() && hashFiles(format('{0}/context-visual-diff/*.png', runner.temp)) != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: visual-diff-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/context-visual-diff
+        retention-days: 14

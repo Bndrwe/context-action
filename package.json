@@ -1,0 +1,14 @@
+{
+  "name": "context-visual-diff",
+  "version": "1.0.0",
+  "description": "GitHub Action: before/after screenshots and text changes for every page a PR touches, powered by Context.dev.",
+  "type": "module",
+  "private": true,
+  "scripts": { "test": "node --test test/e2e.test.mjs" },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "pixelmatch": "7.1.0",
+    "pngjs": "7.0.0"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,146 @@
+import fs from "node:fs";
+import { ContextDev, diffImages, textDiff, parsePages, nextRoutesFromFiles, joinUrl, slug, buildReport, MARKER } from "./lib.mjs";
+
+const input = (n, d = "") => {
+  const v = process.env[`INPUT_${n.toUpperCase()}`];
+  return v === undefined || v.trim() === "" ? d : v.trim();
+};
+const setOutput = (n, v) => process.env.GITHUB_OUTPUT && fs.appendFileSync(process.env.GITHUB_OUTPUT, `${n}<<__CVD_EOF__\n${v}\n__CVD_EOF__\n`);
+const log = (...a) => console.log(...a);
+
+class GitHub {
+  constructor(token, repo, api = "https://api.github.com") { Object.assign(this, { token, repo, api: api.replace(/\/$/, "") }); }
+  async req(method, path, body) {
+    const res = await fetch(`${this.api}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${this.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "context-visual-diff", ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 404 && method === "GET") return null;
+    if (!res.ok) throw new Error(`GitHub ${method} ${path.split("?")[0]} → ${res.status}`);
+    return res.status === 204 ? null : res.json();
+  }
+  async changedFiles(number) {
+    const out = [];
+    for (let page = 1; page <= 30; page++) {
+      const b = await this.req("GET", `/repos/${this.repo}/pulls/${number}/files?per_page=100&page=${page}`);
+      out.push(...b.filter((f) => f.status !== "removed").map((f) => f.filename));
+      if (b.length < 100) break;
+    }
+    return out;
+  }
+  // Commit all images to a side branch in one commit and return their URLs.
+  async uploadImages(branch, files) {
+    const ref = await this.req("GET", `/repos/${this.repo}/git/ref/heads/${branch}`);
+    const parent = ref?.object?.sha || null;
+    const baseTree = parent ? (await this.req("GET", `/repos/${this.repo}/git/commits/${parent}`)).tree.sha : undefined;
+    const tree = [];
+    for (const f of files) {
+      const blob = await this.req("POST", `/repos/${this.repo}/git/blobs`, { content: f.buffer.toString("base64"), encoding: "base64" });
+      tree.push({ path: f.path, mode: "100644", type: "blob", sha: blob.sha });
+    }
+    const t = await this.req("POST", `/repos/${this.repo}/git/trees`, { tree, ...(baseTree ? { base_tree: baseTree } : {}) });
+    const c = await this.req("POST", `/repos/${this.repo}/git/commits`, { message: "Visual diff screenshots [skip ci]", tree: t.sha, parents: parent ? [parent] : [] });
+    if (parent) await this.req("PATCH", `/repos/${this.repo}/git/refs/heads/${branch}`, { sha: c.sha });
+    else await this.req("POST", `/repos/${this.repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: c.sha });
+    return Object.fromEntries(files.map((f) => [f.path, `https://github.com/${this.repo}/raw/${c.sha}/${f.path}`]));
+  }
+  async upsertComment(number, body) {
+    for (let page = 1; page <= 10; page++) {
+      const list = await this.req("GET", `/repos/${this.repo}/issues/${number}/comments?per_page=100&page=${page}`);
+      const mine = list.find((c) => c.body?.includes(MARKER));
+      if (mine) return this.req("PATCH", `/repos/${this.repo}/issues/comments/${mine.id}`, { body });
+      if (list.length < 100) break;
+    }
+    return this.req("POST", `/repos/${this.repo}/issues/${number}/comments`, { body });
+  }
+}
+
+async function pool(items, n, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } }));
+  return out;
+}
+
+async function main() {
+  const baseUrl = input("base-url");
+  const previewUrl = input("preview-url");
+  if (!baseUrl || !previewUrl) throw new Error("base-url and preview-url are required.");
+  const apiKey = input("context-api-key");
+  console.log(`::add-mask::${apiKey}`);
+  const threshold = Number(input("threshold", "0.5"));
+  const maxPages = Number(input("max-pages", "10"));
+  const [vw, vh] = input("viewport", "1440x900").split("x").map(Number);
+  let headers = {};
+  if (input("preview-headers")) {
+    try { headers = JSON.parse(input("preview-headers")); } catch { throw new Error("preview-headers must be a JSON object."); }
+  }
+
+  const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
+  const prNumber = event.pull_request?.number || Number(input("pr-number", "0")) || null;
+  const repo = process.env.GITHUB_REPOSITORY;
+  const gh = new GitHub(input("github-token"), repo, process.env.GITHUB_API_URL);
+
+  let pages = parsePages(input("pages"));
+  if (input("detect-pages", "false") === "true" && prNumber) {
+    const detected = nextRoutesFromFiles(await gh.changedFiles(prNumber));
+    log(`Detected routes from changed files: ${detected.join(", ") || "none"}`);
+    pages = [...new Set([...pages, ...detected])];
+  }
+  if (!pages.length) pages = ["/"];
+  if (pages.length > maxPages) { log(`::warning::Comparing the first ${maxPages} of ${pages.length} pages (max-pages).`); pages = pages.slice(0, maxPages); }
+
+  const prod = new ContextDev({ apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 } });
+  const prev = new ContextDev({ apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 }, headers });
+
+  let credits = 0;
+  // Free plan allows 2 concurrent requests.
+  const results = await pool(pages, 1, async (p) => {
+    try {
+      const [a, b] = await Promise.all([prod.capture(joinUrl(baseUrl, p)), prev.capture(joinUrl(previewUrl, p))]);
+      credits += (a.credits || 0) + (b.credits || 0);
+      const diff = diffImages(a.png, b.png);
+      log(`${p}: ${diff.percent.toFixed(2)}% changed`);
+      return { path: p, before: a, after: b, diff, text: a.markdown != null && b.markdown != null ? textDiff(a.markdown, b.markdown) : null };
+    } catch (e) {
+      log(`${p}: ${e.message}`);
+      return { path: p, error: e.message };
+    }
+  });
+
+  const changed = results.filter((r) => !r.error && r.diff.percent >= threshold);
+  if (changed.length) {
+    const runDir = `pr-${prNumber || "manual"}/${process.env.GITHUB_RUN_ID || Date.now()}-${process.env.GITHUB_RUN_ATTEMPT || 1}`;
+    const files = changed.flatMap((r) => ["before", "after", "diff"].map((k) => ({ key: k, r, path: `${runDir}/${slug(r.path)}-${k}.png`, buffer: k === "diff" ? r.diff.png : r[k].png })));
+    try {
+      const urls = await gh.uploadImages(input("assets-branch", "visual-diff-assets"), files);
+      for (const f of files) (f.r.images ||= {})[f.key] = urls[f.path];
+    } catch (e) {
+      log(`::warning::Couldn't store screenshots in the repo (${e.message}). Needs contents: write. Images are in the run artifacts instead.`);
+      for (const f of files) (f.r.images ||= {})[f.key] = "";
+    }
+    if (process.env.CVD_OUT_DIR) {
+      fs.mkdirSync(process.env.CVD_OUT_DIR, { recursive: true });
+      for (const f of files) fs.writeFileSync(`${process.env.CVD_OUT_DIR}/${f.path.split("/").pop()}`, f.buffer);
+    }
+  }
+
+  const report = buildReport(results, { threshold, baseUrl, previewUrl, credits });
+  setOutput("changed-count", changed.length);
+  setOutput("report", report);
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + "\n");
+  if (input("comment", "true") === "true" && prNumber) {
+    try { await gh.upsertComment(prNumber, report); } catch (e) { log(`::warning::Couldn't post the PR comment (${e.message}).`); }
+  }
+  if (input("fail-on-change", "false") === "true" && changed.length) {
+    console.log(`::error::${changed.length} page(s) changed visually.`);
+    process.exitCode = 1;
+  }
+  if (results.length && results.every((r) => r.error)) {
+    console.log(`::error::No page could be compared. First error: ${results[0].error}`);
+    process.exitCode = 1;
+  }
+}
+
+main().catch((e) => { console.log(`::error::${e.message}`); process.exitCode = 1; });
