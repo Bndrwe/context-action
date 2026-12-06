@@ -100,6 +100,9 @@ async function main() {
     try {
       const [a, b] = await Promise.all([prod.capture(joinUrl(baseUrl, p)), prev.capture(joinUrl(previewUrl, p))]);
       credits += (a.credits || 0) + (b.credits || 0);
+      if (/Log in to Vercel|vercel\.com\/sso-api|Authentication Required/i.test(b.markdown || "") && !/Log in to Vercel/i.test(a.markdown || "")) {
+        throw new Error("the preview shows a Vercel login page. In Vercel go to Settings → Deployment Protection → Protection Bypass for Automation, then pass it with preview-headers: '{\"x-vercel-protection-bypass\": \"${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}\"}'");
+      }
       const diff = diffImages(a.png, b.png);
       log(`${p}: ${diff.percent.toFixed(2)}% changed`);
       return { path: p, before: a, after: b, diff, text: a.markdown != null && b.markdown != null ? textDiff(a.markdown, b.markdown) : null };
