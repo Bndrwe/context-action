@@ -1,6 +1,6 @@
 # Context.dev Visual Diff
 
-A GitHub Action that shows reviewers what a pull request does to your site. For each page, it captures production and the PR's preview with [Context.dev](https://context.dev), then posts the before, after and a pixel diff in one PR comment, plus a text diff of what the page says.
+A GitHub Action that shows reviewers what a pull request does to your site. For each page, it captures production and the PR's preview with [Context.dev](https://context.dev), then posts before and after crops of the part that changed, with the changes boxed, in one PR comment, plus a text diff of what the page says.
 
 Reviewers see the visual change without opening the preview, and copy changes (prices, headings, legal text) show up as a readable diff.
 
@@ -8,9 +8,8 @@ Reviewers see the visual change without opening the preview, and copy changes (p
 
 > ### `/pricing` · 11.4% of pixels changed · page +60px taller
 >
-> | Production | Preview | Diff |
-> |---|---|---|
-> | screenshot | screenshot | changed pixels in red |
+> **Production** / **Preview**: both cropped to the part of the page that changed, with each changed area boxed
+
 >
 > Text changes (+2 / −1 lines)
 > ```diff

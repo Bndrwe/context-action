@@ -112,7 +112,7 @@ async function main() {
   const changed = results.filter((r) => !r.error && r.diff.percent >= threshold);
   if (changed.length) {
     const runDir = `pr-${prNumber || "manual"}/${process.env.GITHUB_RUN_ID || Date.now()}-${process.env.GITHUB_RUN_ATTEMPT || 1}`;
-    const files = changed.flatMap((r) => ["before", "after", "diff"].map((k) => ({ key: k, r, path: `${runDir}/${slug(r.path)}-${k}.png`, buffer: k === "diff" ? r.diff.png : r[k].png })));
+    const files = changed.flatMap((r) => ["before", "after"].map((k) => ({ key: k, r, path: `${runDir}/${slug(r.path)}-${k}.png`, buffer: r.diff[k] })));
     try {
       const urls = await gh.uploadImages(input("assets-branch", "visual-diff-assets"), files);
       for (const f of files) (f.r.images ||= {})[f.key] = urls[f.path];
@@ -123,6 +123,7 @@ async function main() {
     if (process.env.CVD_OUT_DIR) {
       fs.mkdirSync(process.env.CVD_OUT_DIR, { recursive: true });
       for (const f of files) fs.writeFileSync(`${process.env.CVD_OUT_DIR}/${f.path.split("/").pop()}`, f.buffer);
+      for (const r of changed) for (const k of ["before", "after"]) fs.writeFileSync(`${process.env.CVD_OUT_DIR}/${slug(r.path)}-${k}-full.png`, r[k].png);
     }
   }
 
