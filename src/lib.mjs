@@ -90,14 +90,26 @@ export function diffImages(beforeBuf, afterBuf, { maxCrop = 700, margin = 80, mi
     const mask = new PNG({ width: w, height: H });
     const px = pixelmatch(sa.data, sb.data, mask.data, w, H, { threshold: 0.1, includeAA: false, diffMask: true, diffColor: [255, 0, 0], aaColor: [0, 0, 0] });
     if (px < 30) continue; // sub-pixel noise
-    let x0 = w, x1 = 0;
-    for (let y = 0; y < H; y++) for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4;
-      if (mask.data[i + 3] && mask.data[i] === 255 && mask.data[i + 1] === 0) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
+    // Animations and lazy layout often move things by a few pixels. Compare blurred, shrunken copies so
+    // only changes you'd notice survive, and box just those.
+    const f = 6, lw = Math.ceil(w / f), lh = Math.ceil(H / f);
+    const la = shrink(sa, f), lb = shrink(sb, f);
+    const lmask = fuzzyDiff(la, lb, 2, 24);
+    const comps = components(lmask, lw, lh, 6).filter((c) => c.n >= 3);
+    if (!comps.length) continue;
+    if (!ha || !hb || Math.abs(ha - hb) > 2 * f) {
+      // Rows were added or removed: the whole block is the change.
+      const x0 = Math.min(...comps.map((c) => c.x0)) * f, x1 = Math.min(w, (Math.max(...comps.map((c) => c.x1)) + 1) * f);
+      changes.push({ x: x0, w: x1 - x0, before: { y: h.a0, h: ha }, after: { y: h.b0, h: hb }, pixels: px });
+      continue;
     }
-    if (x1 < x0) continue;
-    changes.push({ x: x0, w: x1 - x0 + 1, before: { y: h.a0, h: ha }, after: { y: h.b0, h: hb }, pixels: px });
+    // Same-size block: box each separate thing that changed.
+    for (const c of comps) {
+      const y = c.y0 * f, hh = Math.min(H, (c.y1 + 1) * f) - y, x = c.x0 * f;
+      changes.push({ x, w: Math.min(w, (c.x1 + 1) * f) - x, before: { y: h.a0 + y, h: Math.max(0, Math.min(hh, ha - y)) }, after: { y: h.b0 + y, h: Math.max(0, Math.min(hh, hb - y)) }, pixels: c.n * f * f });
+    }
   }
+  changes.sort((p, q) => p.after.y - q.after.y || p.x - q.x);
 
   const area = changes.reduce((s, c) => s + c.w * Math.max(c.before.h, c.after.h, 1), 0);
   const shots = groupShots(changes, maxCrop).slice(0, maxShots).map((group) => renderShot(A, B, group, { maxCrop, margin, minWidth }));
@@ -179,6 +191,60 @@ function mergeHunks(hunks, gap) {
   for (const h of hunks) {
     const p = out[out.length - 1];
     if (p && h.a0 - p.a1 < gap && h.b0 - p.b1 < gap) { p.a1 = h.a1; p.b1 = h.b1; } else out.push({ ...h });
+  }
+  return out;
+}
+
+// A pixel counts as changed only if nothing within r pixels in the other image looks like it, in both
+// directions. That ignores small shifts (animations, subpixel layout) but keeps real edits.
+function fuzzyDiff(a, b, r, tol) {
+  const { width: w, height: h } = a, out = new Uint8Array(w * h);
+  const near = (src, dst, x, y) => {
+    const i = (y * w + x) * 4;
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const j = (ny * w + nx) * 4;
+      if (Math.abs(src.data[i] - dst.data[j]) + Math.abs(src.data[i + 1] - dst.data[j + 1]) + Math.abs(src.data[i + 2] - dst.data[j + 2]) <= tol) return true;
+    }
+    return false;
+  };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    if (Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2]) <= tol) continue;
+    if (!near(a, b, x, y) || !near(b, a, x, y)) out[y * w + x] = 1;
+  }
+  return out;
+}
+
+// Connected groups of changed cells, joining cells up to `gap` apart.
+function components(mask, w, h, gap) {
+  const seen = new Uint8Array(w * h), out = [];
+  for (let start = 0; start < mask.length; start++) {
+    if (!mask[start] || seen[start]) continue;
+    const c = { x0: w, y0: h, x1: 0, y1: 0, n: 0 }, stack = [start];
+    seen[start] = 1;
+    while (stack.length) {
+      const k = stack.pop(), x = k % w, y = (k / w) | 0;
+      c.n++; c.x0 = Math.min(c.x0, x); c.x1 = Math.max(c.x1, x); c.y0 = Math.min(c.y0, y); c.y1 = Math.max(c.y1, y);
+      for (let dy = -gap; dy <= gap; dy++) for (let dx = -gap; dx <= gap; dx++) {
+        const nx = x + dx, ny = y + dy, nk = ny * w + nx;
+        if (nx >= 0 && ny >= 0 && nx < w && ny < h && mask[nk] && !seen[nk]) { seen[nk] = 1; stack.push(nk); }
+      }
+    }
+    out.push(c);
+  }
+  return out;
+}
+
+function shrink(img, f) {
+  const w = Math.ceil(img.width / f), h = Math.ceil(img.height / f), out = new PNG({ width: w, height: h });
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let dy = 0; dy < f && y * f + dy < img.height; dy++) for (let dx = 0; dx < f && x * f + dx < img.width; dx++) {
+      const i = ((y * f + dy) * img.width + x * f + dx) * 4; r += img.data[i]; g += img.data[i + 1]; b += img.data[i + 2]; n++;
+    }
+    const o = (y * w + x) * 4; out.data[o] = r / n; out.data[o + 1] = g / n; out.data[o + 2] = b / n; out.data[o + 3] = 255;
   }
   return out;
 }
