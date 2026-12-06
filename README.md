@@ -1,26 +1,24 @@
 # Context.dev Visual Diff
 
-A GitHub Action that shows reviewers what a pull request does to your site. For each page, it captures production and the PR's preview with [Context.dev](https://context.dev), then posts before and after crops of the part that changed, with the changes boxed, in one PR comment, plus a text diff of what the page says.
+A GitHub Action that shows reviewers what a pull request does to every page of your site. It screenshots production and the PR's preview with [Context.dev](https://context.dev), then comments on the PR with a plain-English list of what changed and a boxed before/after crop of each change.
 
-Reviewers see the visual change without opening the preview, and copy changes (prices, headings, legal text) show up as a readable diff.
+Reviewers see the change without opening the preview, and copy edits (prices, headings, legal text) are spelled out.
 
 ## What it posts
 
-> ### `/pricing` · 11.4% of pixels changed · page +60px taller
+> ### `/pricing` · 4.2% of the page changed · page 60px taller
 >
-> **Production** / **Preview**: both cropped to the part of the page that changed, with each changed area boxed
+> **What changed**
+> - Changed “Starter $10” → “Starter $12”
+> - Added “Team plan”
+>
+> **Change 1 of 2: Changed, now 60px taller** <sub>412px down the page</sub>
+>
+> Production / Preview: both cropped to the change, with the change boxed
+>
+> Unchanged: `/`, `/about`
 
->
-> Text changes (+2 / −1 lines)
-> ```diff
-> - Starter $10
-> + Starter $12
-> + Team plan
-> ```
->
-> Unchanged: `/`, `/docs`
-
-The comment is updated in place on each run.
+Content that only moved down because something above it grew isn't counted as a change. The comment is updated in place on each run, and a run where pages couldn't be captured says so instead of showing a pass.
 
 ## Setup (Vercel, about 2 minutes)
 
@@ -75,8 +73,8 @@ If a page has a fixed or 3D background, full-page captures repeat it. List those
 | `wait-timeout` | `900` | Seconds to wait |
 | `pages` | `auto` | Paths to compare, one per line. `auto` finds every page; mix it with extra paths |
 | `viewport-pages` | empty | Pages to capture as one screen (fixed or 3D backgrounds) |
-| `detect-pages` | `false` | Add routes for Next.js page files changed in the PR (dynamic routes are skipped) |
-| `threshold` | `0.5` | Percent of pixels that must change to count |
+| `detect-pages` | `false` | With an explicit `pages` list, also check pages whose files changed in the PR (on by default with `auto`) |
+| `threshold` | `0.5` | Percent of the page that must change to count |
 | `max-pages` | `10` | Cap per run; each page costs two captures |
 | `viewport` | `1440x900` | Capture viewport |
 | `vercel-bypass-secret` | empty | Vercel Protection Bypass for Automation secret |
@@ -89,7 +87,8 @@ Outputs: `changed-count`, `report`.
 
 ## Notes
 
-- Captures are always fresh (`maxAgeMs: 0`), full page, with cookie banners and popups dismissed.
+- Captures are always fresh (`maxAgeMs: 0`), full page unless listed in `viewport-pages`, with cookie banners and popups dismissed.
+- Each page costs two captures, plus one Map call per run when `pages` is `auto`. The free plan's 1,000 credits cover about 50 runs of 10 pages.
 - Both URLs must be reachable from the internet. If the preview shows a Vercel login page, the action says so and explains the fix instead of posting a useless diff.
 - Pages are compared one at a time so the free plan's concurrency limit isn't hit. Rate limits are retried.
 

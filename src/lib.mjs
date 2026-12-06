@@ -387,10 +387,16 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
     L.push("No pages to compare. Set `pages`, or turn on `detect-pages` for a Next.js app.");
     return L.join("\n");
   }
+  const ok = results.length - errors.length;
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
   L.push(
-    changed.length
-      ? `**${changed.length} of ${results.length}** page${results.length > 1 ? "s" : ""} look different on the preview compared with production.`
-      : `No visual changes on ${results.length - errors.length} page${results.length - errors.length === 1 ? "" : "s"}. ✅`,
+    errors.length === results.length
+      ? `⚠️ **Couldn't compare any pages.** Nothing was checked, so this is not a pass. See the errors below.`
+      : changed.length
+        ? `**${changed.length} of ${ok}** page${ok > 1 ? "s" : ""} look different on the preview compared with production.${errors.length ? ` ⚠️ ${plural(errors.length, "page")} couldn't be compared.` : ""}`
+        : errors.length
+          ? `No visual changes on ${plural(ok, "page")}, but ⚠️ ${plural(errors.length, "page")} couldn't be compared.`
+          : `No visual changes on ${plural(ok, "page")}. ✅`,
     "",
     `<sub>${baseUrl} → ${previewUrl}</sub>`,
     ""

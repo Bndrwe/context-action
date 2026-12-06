@@ -168,6 +168,9 @@ async function main() {
   }
 
   const report = buildReport(results, { threshold, baseUrl, previewUrl, credits });
+  const failed = results.filter((r) => r.error);
+  if (failed.length === results.length && results.length) { log(`::error::Couldn't compare any pages: ${failed.map((r) => `${r.path} (${r.error})`).join("; ")}`); process.exitCode = 1; }
+  else if (failed.length) log(`::warning::Couldn't compare ${failed.map((r) => r.path).join(", ")}.`);
   setOutput("changed-count", changed.length);
   setOutput("report", report);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + "\n");

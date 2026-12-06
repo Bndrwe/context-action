@@ -67,6 +67,14 @@ test("unit: finds every page from repo files and the site map", () => {
   );
 });
 
+test("unit: a run where every page failed doesn't look green", () => {
+  const all = buildReport([{ path: "/", error: "Context.dev 401" }], { threshold: 0.5, baseUrl: "https://a.com", previewUrl: "https://b.com" });
+  assert.match(all, /Couldn't compare any pages/);
+  assert.doesNotMatch(all, /✅/);
+  const some = buildReport([{ path: "/", error: "boom" }, { path: "/a", diff: { percent: 0 } }], { threshold: 0.5, baseUrl: "https://a.com", previewUrl: "https://b.com" });
+  assert.match(some, /No visual changes on 1 page, but ⚠️ 1 page couldn't be compared/);
+});
+
 test("unit: textDiff", () => {
   const t = textDiff("# Pricing\nStarter $10\nPro $20", "# Pricing\nStarter $12\nPro $20\nTeam $50");
   assert.deepStrictEqual([...t.lines].sort(), ["+ Starter $12", "+ Team $50", "- Starter $10"]);
@@ -154,7 +162,7 @@ test("e2e: Vercel deployment_status run compares prod vs preview, stores images 
 
     const c = gh.comments[0].body;
     assert.ok(c.startsWith(MARKER));
-    assert.match(c, /\*\*1 of 3\*\* pages look different/);
+    assert.match(c, /\*\*1 of 2\*\* pages look different on the preview compared with production\. ⚠️ 1 page couldn't be compared/);
     assert.match(c, /### `\/pricing` · \d+\.\d% of the page changed · page 60px taller/);
     assert.match(c, /\*\*What changed\*\*\n\n- Changed “Starter \$10” → “Starter \$12”\n- Added “Team plan”/);
     assert.match(c, /<img src="https:\/\/github\.com\/acme\/site\/raw\/commit1\/pr-7\/99-1\/pricing-1-after\.png"/);
