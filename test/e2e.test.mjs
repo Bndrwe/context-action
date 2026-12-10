@@ -193,6 +193,7 @@ test("unit: screenshot areas (full page, viewport, element)", () => {
 
 test("unit: www and bare domain links count as the same site; listed paths are normalized", () => {
   assert.deepStrictEqual(normalizePages(["https://www.acme.com/about", "https://acme.com/blog"], "https://acme.com", ["/pricing/"]), ["/pricing", "/about", "/blog"]);
+  assert.deepStrictEqual(normalizePages(["/work/heytea/index.html", "/work/heytea", "/index.html"], "https://acme.com"), ["/", "/work/heytea"]);
 });
 
 test("unit: textDiff on huge pages is skipped, not reported as 'no text changed'", () => {
@@ -260,4 +261,13 @@ test("e2e: area, areas and screenshot options reach Context.dev; pending deploym
   } finally {
     ctx.close();
   }
+});
+
+test("unit: a small copy edit counts as a change even under the pixel threshold", () => {
+  const r = { path: "/essay", text: textDiff("Writing\nBody", "Essay\nBody"), diff: { percent: 0.02, heightChange: 0, shots: [], hiddenChanges: 0 } };
+  const rep = buildReport([r], { threshold: 0.5, baseUrl: "https://a.com", previewUrl: "https://b.com" });
+  assert.match(rep, /\*\*1 of 1\*\* page looks different/);
+  assert.match(rep, /Changed “Writing” → “Essay”/);
+  const still = buildReport([{ ...r, text: textDiff("A", "A") }], { threshold: 0.5, baseUrl: "https://a.com", previewUrl: "https://b.com" });
+  assert.match(still, /No visual changes/);
 });

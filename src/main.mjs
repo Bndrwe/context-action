@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { ContextDev, diffImages, textDiff, parsePages, parseArea, parseAreas, normalizePath, nextRoutesFromFiles, routesFromRepoFiles, normalizePages, joinUrl, slug, buildReport, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
+import { ContextDev, isChanged, diffImages, textDiff, parsePages, parseArea, parseAreas, normalizePath, nextRoutesFromFiles, routesFromRepoFiles, normalizePages, joinUrl, slug, buildReport, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
 
 const input = (n, d = "") => {
   const v = process.env[`INPUT_${n.toUpperCase()}`];
@@ -31,19 +31,28 @@ class GitHub {
   }
   // Commit all images to a side branch in one commit and return their URLs.
   async uploadImages(branch, files) {
-    const ref = await this.req("GET", `/repos/${this.repo}/git/ref/heads/${branch}`);
-    const parent = ref?.object?.sha || null;
-    const baseTree = parent ? (await this.req("GET", `/repos/${this.repo}/git/commits/${parent}`)).tree.sha : undefined;
     const tree = [];
     for (const f of files) {
       const blob = await this.req("POST", `/repos/${this.repo}/git/blobs`, { content: f.buffer.toString("base64"), encoding: "base64" });
       tree.push({ path: f.path, mode: "100644", type: "blob", sha: blob.sha });
     }
-    const t = await this.req("POST", `/repos/${this.repo}/git/trees`, { tree, ...(baseTree ? { base_tree: baseTree } : {}) });
-    const c = await this.req("POST", `/repos/${this.repo}/git/commits`, { message: "Visual diff screenshots [skip ci]", tree: t.sha, parents: parent ? [parent] : [] });
-    if (parent) await this.req("PATCH", `/repos/${this.repo}/git/refs/heads/${branch}`, { sha: c.sha });
-    else await this.req("POST", `/repos/${this.repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: c.sha });
-    return Object.fromEntries(files.map((f) => [f.path, `https://github.com/${this.repo}/raw/${c.sha}/${f.path}`]));
+    // Several runs (parallel jobs, quick pushes) can update the branch at once. If our ref update loses the
+    // race, rebuild the commit on the new tip and try again.
+    for (let attempt = 0; ; attempt++) {
+      const ref = await this.req("GET", `/repos/${this.repo}/git/ref/heads/${branch}`);
+      const parent = ref?.object?.sha || null;
+      const baseTree = parent ? (await this.req("GET", `/repos/${this.repo}/git/commits/${parent}`)).tree.sha : undefined;
+      const t = await this.req("POST", `/repos/${this.repo}/git/trees`, { tree, ...(baseTree ? { base_tree: baseTree } : {}) });
+      const c = await this.req("POST", `/repos/${this.repo}/git/commits`, { message: "Visual diff screenshots [skip ci]", tree: t.sha, parents: parent ? [parent] : [] });
+      try {
+        if (parent) await this.req("PATCH", `/repos/${this.repo}/git/refs/heads/${branch}`, { sha: c.sha });
+        else await this.req("POST", `/repos/${this.repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: c.sha });
+      } catch (e) {
+        if (attempt < 4 && /→ (409|422)/.test(e.message)) { await new Promise((r) => setTimeout(r, 500 + Math.random() * 1500)); continue; }
+        throw e;
+      }
+      return Object.fromEntries(files.map((f) => [f.path, `https://github.com/${this.repo}/raw/${c.sha}/${f.path}`]));
+    }
   }
   async upsertComment(number, body, mode = "new") {
     if (mode === "new") return this.req("POST", `/repos/${this.repo}/issues/${number}/comments`, { body });
@@ -163,7 +172,7 @@ async function main() {
     }
   });
 
-  const changed = results.filter((r) => !r.error && r.diff.percent >= threshold);
+  const changed = results.filter((r) => isChanged(r, threshold));
   if (changed.length) {
     const runDir = `pr-${prNumber || "manual"}/${process.env.GITHUB_RUN_ID || Date.now()}-${process.env.GITHUB_RUN_ATTEMPT || 1}`;
     const files = changed.flatMap((r) => r.diff.shots.flatMap((sh, i) => ["before", "after"].map((k) => ({ key: `${k}-${i}`, r, path: `${runDir}/${slug(r.path)}-${i + 1}-${k}.png`, buffer: sh[k] }))));

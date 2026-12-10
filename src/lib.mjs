@@ -418,7 +418,7 @@ export function normalizePages(urls, baseUrl, first = []) {
   const out = new Set();
   for (const u of [...first, ...urls]) {
     let path;
-    try { const x = new URL(u, baseUrl); if (site(x.host) !== host) continue; path = x.pathname; } catch { continue; }
+    try { const x = new URL(u, baseUrl); if (site(x.host) !== host) continue; path = x.pathname.replace(/\/index\.html?$/i, "/"); } catch { continue; }
     if (/^\/(api|_next|_vercel)(\/|$)/.test(path) || /\.(?!html?$)[a-z0-9]{2,5}$/i.test(path)) continue;
     if (path.length > 1) path = path.replace(/\/$/, "") || "/";
     out.add(path);
@@ -451,6 +451,7 @@ export function parseAreas(text, baseUrl) {
 export function normalizePath(p, baseUrl) {
   let path;
   try { path = new URL(p, baseUrl).pathname; } catch { return p; }
+  path = path.replace(/\/index\.html?$/i, "/");
   return path.length > 1 ? path.replace(/\/$/, "") || "/" : path;
 }
 
@@ -482,10 +483,14 @@ export const slug = (p) => (p.replace(/^https?:\/\//, "").replace(/[^a-zA-Z0-9]+
 
 // ---------- Report ----------
 
+// A page counts as changed when enough pixels changed, or when its text changed at all: a one-word copy
+// edit can be far below the pixel threshold but is exactly what a reviewer wants to see.
+export const isChanged = (r, threshold) => !r.error && (r.diff.percent >= threshold || (r.text?.lines?.length > 0 && r.diff.percent > 0));
+
 export function buildReport(results, { threshold, baseUrl, previewUrl, credits }) {
   // Pages whose text changed first: those are almost always real edits. Pixel-only changes can be animation.
-  const changed = results.filter((r) => !r.error && r.diff.percent >= threshold).sort((a, b) => (b.text?.lines?.length ? 1 : 0) - (a.text?.lines?.length ? 1 : 0) || b.diff.percent - a.diff.percent);
-  const same = results.filter((r) => !r.error && r.diff.percent < threshold);
+  const changed = results.filter((r) => isChanged(r, threshold)).sort((a, b) => (b.text?.lines?.length ? 1 : 0) - (a.text?.lines?.length ? 1 : 0) || b.diff.percent - a.diff.percent);
+  const same = results.filter((r) => !r.error && !isChanged(r, threshold));
   const errors = results.filter((r) => r.error);
   const L = [MARKER, "## Visual changes", ""];
   if (!results.length) {
