@@ -24,8 +24,16 @@ inputs:
     description: "Paths to compare, one per line. 'auto' (the default) finds every page: routes in the repo, static .html files, and the live site's links via Context.dev Map. Mix both, e.g. auto plus /hidden-page."
     required: false
     default: "auto"
+  area:
+    description: "What to capture on each page: fullPage (default), viewport (one screen), or a CSS selector for one element, e.g. main or #pricing. See https://docs.context.dev/scrape/screenshot"
+    required: false
+    default: "fullPage"
+  areas:
+    description: "Per-page overrides of area, one per line as PATH AREA, e.g. '/pricing #plans' or '/ viewport'. Pages listed here are always compared."
+    required: false
+    default: ""
   viewport-pages:
-    description: "Paths to capture as one screen instead of the full page, one per line. Use it for pages with fixed or 3D backgrounds, where full-page captures repeat the background."
+    description: "Paths to capture as one screen instead of the full page, one per line. Same as '/path viewport' in areas. Use it for pages with fixed or 3D backgrounds, where full-page captures repeat the background."
     required: false
     default: ""
   detect-pages:
@@ -41,9 +49,17 @@ inputs:
     required: false
     default: "10"
   viewport:
-    description: "Viewport as WIDTHxHEIGHT."
+    description: "Viewport as WIDTHxHEIGHT, e.g. 390x844 for mobile."
     required: false
     default: "1440x900"
+  theme:
+    description: "Render pages in light or dark mode. Empty uses the browser default."
+    required: false
+    default: ""
+  wait:
+    description: "How long to wait before capturing: milliseconds (up to 30000) or a CSS selector to wait for."
+    required: false
+    default: "1500"
   preview-headers:
     description: 'JSON headers sent when capturing the preview, e.g. {"x-vercel-protection-bypass": "..."}.'
     required: false
@@ -103,12 +119,16 @@ runs:
         INPUT_BASE-URL: ${{ inputs.base-url }}
         INPUT_PREVIEW-URL: ${{ inputs.preview-url }}
         INPUT_PAGES: ${{ inputs.pages }}
+        INPUT_AREA: ${{ inputs.area }}
+        INPUT_AREAS: ${{ inputs.areas }}
         INPUT_VIEWPORT-PAGES: ${{ inputs.viewport-pages }}
         INPUT_PR-NUMBER: ${{ inputs.pr-number }}
         INPUT_DETECT-PAGES: ${{ inputs.detect-pages }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
         INPUT_MAX-PAGES: ${{ inputs.max-pages }}
         INPUT_VIEWPORT: ${{ inputs.viewport }}
+        INPUT_THEME: ${{ inputs.theme }}
+        INPUT_WAIT: ${{ inputs.wait }}
         INPUT_PREVIEW-HEADERS: ${{ inputs.preview-headers }}
         INPUT_VERCEL-BYPASS-SECRET: ${{ inputs.vercel-bypass-secret }}
         INPUT_WAIT-FOR: ${{ inputs.wait-for }}

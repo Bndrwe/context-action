@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
-import { routesFromRepoFiles, normalizePages, summarizeText, vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
+import { ContextDev, parseArea, parseAreas, routesFromRepoFiles, normalizePages, summarizeText, vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${s.address().port}`)));
@@ -178,5 +178,86 @@ test("e2e: Vercel deployment_status run compares prod vs preview, stores images 
     fs.writeFileSync(path.join(here, "..", "sample-comment.md"), c);
   } finally {
     ctx.close(); github.close();
+  }
+});
+
+test("unit: screenshot areas (full page, viewport, element)", () => {
+  assert.strictEqual(parseArea(""), "fullPage");
+  assert.strictEqual(parseArea("full-page"), "fullPage");
+  assert.strictEqual(parseArea("Viewport"), "viewport");
+  assert.deepStrictEqual(parseArea("section:nth-child(2) > .plans"), { selector: "section:nth-child(2) > .plans" });
+  const m = parseAreas("/pricing/ #plans\n# a comment\nhttps://acme.com/ viewport", "https://acme.com");
+  assert.deepStrictEqual([...m], [["/pricing", { selector: "#plans" }], ["/", "viewport"]]);
+  assert.throws(() => parseAreas("/pricing", "https://acme.com"), /path then an area/);
+});
+
+test("unit: www and bare domain links count as the same site; listed paths are normalized", () => {
+  assert.deepStrictEqual(normalizePages(["https://www.acme.com/about", "https://acme.com/blog"], "https://acme.com", ["/pricing/"]), ["/pricing", "/about", "/blog"]);
+});
+
+test("unit: textDiff on huge pages is skipped, not reported as 'no text changed'", () => {
+  const big = Array.from({ length: 2500 }, (_, i) => `line ${i}`).join("\n");
+  assert.strictEqual(textDiff(big, big + "\nmore"), null);
+  const r = buildReport([{ path: "/", text: null, diff: { percent: 5, heightChange: 0, shots: [], hiddenChanges: 0 } }], { threshold: 0.5, baseUrl: "https://a.com", previewUrl: "https://b.com" });
+  assert.doesNotMatch(r, /No text changed/);
+  assert.match(r, /\*\*1 of 1\*\* page looks different/);
+});
+
+test("unit: Context.dev retries a server error once and explains failures", async () => {
+  let n = 0;
+  const ok = { screenshot: { success: true, data: "data:image/png;base64," + png(10, 10).toString("base64") } };
+  const fetchImpl = async () => (++n === 1 ? new Response("{}", { status: 502 }) : new Response(JSON.stringify(ok), { status: 200 }));
+  const c = new ContextDev({ apiKey: "k", fetchImpl, retryMs: 1 });
+  await c.capture("https://a.com", { area: { selector: "#x" } });
+  assert.strictEqual(n, 2);
+  const bad = new ContextDev({ apiKey: "k", retryMs: 1, fetchImpl: async () => new Response(JSON.stringify({ screenshot: { success: false, error_code: "INPUT_VALIDATION_ERROR", message: "screenshotParams.area.selector matched 0 elements" } }), { status: 200 }) });
+  await assert.rejects(bad.capture("https://a.com", { area: { selector: "#x" } }), /INPUT_VALIDATION_ERROR: screenshotParams\.area\.selector matched 0 elements/);
+});
+
+test("e2e: area, areas and screenshot options reach Context.dev; pending deployments are skipped", async () => {
+  const calls = [];
+  const ctx = http.createServer((req, res) => {
+    let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => {
+      const body = JSON.parse(b); calls.push(body);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ screenshot: { success: true, data: dataUrl(png(100, 100)) }, markdown: { success: true, data: "# Same" } }));
+    });
+  });
+  const ctxUrl = await listen(ctx);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cvd-"));
+  const run = (event, extra = {}) => {
+    fs.writeFileSync(path.join(dir, "event.json"), JSON.stringify(event));
+    return new Promise((resolve) => {
+      const p = spawn(process.execPath, [path.join(here, "..", "src", "main.mjs")], {
+        env: {
+          PATH: process.env.PATH, CONTEXT_DEV_API_URL: ctxUrl, GITHUB_API_URL: "http://127.0.0.1:9", GITHUB_REPOSITORY: "acme/site", GITHUB_EVENT_PATH: path.join(dir, "event.json"),
+          "INPUT_CONTEXT-API-KEY": "ctx_test", "INPUT_BASE-URL": "https://acme.com", "INPUT_PREVIEW-URL": "https://pr.acme.dev", INPUT_COMMENT: "false", "INPUT_GITHUB-TOKEN": "gh", ...extra,
+        },
+      });
+      let out = ""; p.stdout.on("data", (d) => (out += d)); p.on("close", (code) => resolve({ code, out }));
+    });
+  };
+  try {
+    let r = await run({ deployment_status: { state: "pending" }, deployment: { sha: "abc" } }, { INPUT_PAGES: "/" });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /Deployment is pending/);
+    assert.strictEqual(calls.length, 0);
+
+    r = await run({}, { INPUT_PAGES: "/\n/about", INPUT_AREA: "main", INPUT_AREAS: "/pricing/ #plans\n/about viewport", INPUT_VIEWPORT: "390x844", INPUT_THEME: "dark", INPUT_WAIT: "#ready" });
+    assert.strictEqual(r.code, 0, r.out);
+    const area = (u) => calls.find((c) => c.url === u).screenshotParams.area;
+    assert.deepStrictEqual(area("https://acme.com/"), { selector: "main" });
+    assert.strictEqual(area("https://pr.acme.dev/about"), "viewport");
+    assert.deepStrictEqual(area("https://pr.acme.dev/pricing"), { selector: "#plans" }, "pages named in areas are compared");
+    assert.strictEqual(calls.length, 6);
+    assert.deepStrictEqual(calls[0].sharedParams.viewport, { width: 390, height: 844 });
+    assert.strictEqual(calls[0].sharedParams.theme, "dark");
+    assert.strictEqual(calls[0].sharedParams.waitFor, "#ready");
+
+    r = await run({}, { INPUT_PAGES: "/", INPUT_THEME: "purple" });
+    assert.strictEqual(r.code, 1);
+    assert.match(r.out, /theme must be light or dark/);
+  } finally {
+    ctx.close();
   }
 });

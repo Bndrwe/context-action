@@ -7,12 +7,11 @@ export const DEFAULT_API = "https://api.context.dev/v1";
 // ---------- Context.dev ----------
 
 export class ContextDev {
-  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 1500 }) {
+  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 1500, theme, retryMs = 5000 }) {
     if (!apiKey) throw new Error("A Context.dev API key is required for screenshots. Get a free one at context.dev (no card needed).");
-    Object.assign(this, { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), fetch: fetchImpl, headers, viewport, waitFor });
+    Object.assign(this, { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), fetch: fetchImpl, headers, viewport, waitFor, theme, retryMs });
   }
 
-  // One scrape gives us both the full-page screenshot and the page text.
   // Map URLs: every page Context.dev can find on a site.
   async mapUrls(domain, maxLinks = 100) {
     const q = new URLSearchParams({ domain, maxLinks: String(maxLinks) });
@@ -22,17 +21,20 @@ export class ContextDev {
     return (json.urls || []).map((u) => (typeof u === "string" ? u : u.url)).filter(Boolean);
   }
 
-  async capture(url, { fullPage = true } = {}) {
+  // One scrape gives us both the screenshot and the page text. `area` is "fullPage", "viewport" or
+  // { selector } (one element), as in https://docs.context.dev/scrape/screenshot.
+  async capture(url, { area = "fullPage" } = {}) {
     const body = {
       url,
       formats: { screenshot: true, markdown: true },
-      screenshotParams: { area: fullPage ? "fullPage" : "viewport", format: "png" },
+      screenshotParams: { area, format: "png" },
       markdownParams: { includeLinks: false },
       sharedParams: {
         waitFor: this.waitFor,
         dismissCookies: true,
         dismissPopups: true,
         ...(this.viewport ? { viewport: this.viewport } : {}),
+        ...(this.theme ? { theme: this.theme } : {}),
         ...(Object.keys(this.headers).length ? { headers: this.headers } : {}),
       },
       maxAgeMs: 0, // previews change; never use a cached capture
@@ -45,16 +47,21 @@ export class ContextDev {
         body: JSON.stringify(body),
       });
       if (res.status === 429 && attempt < 3) {
-        await new Promise((r) => setTimeout(r, Math.min(30, Number(res.headers.get("retry-after")) || 5) * 1000));
+        await new Promise((r) => setTimeout(r, Math.min(30, Number(res.headers.get("retry-after")) || this.retryMs / 1000) * 1000));
+        continue;
+      }
+      // Timeouts and server errors are usually transient: retry once.
+      if ((res.status === 408 || res.status >= 500) && attempt < 1) {
+        await new Promise((r) => setTimeout(r, this.retryMs));
         continue;
       }
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const hint = { 401: "check your API key", 402: "out of Context.dev credits", 400: "the URL must be publicly reachable" }[res.status];
-        throw new Error(`Context.dev ${res.status}${json.error_code ? ` ${json.error_code}` : ""}${hint ? ` (${hint})` : ""}`);
+        const hint = { 401: "check your API key", 402: "out of Context.dev credits", 400: "the URL must be publicly reachable", 408: "the page took too long to load" }[res.status];
+        throw new Error(`Context.dev ${res.status}${json.error_code ? ` ${json.error_code}` : ""}${hint ? ` (${hint})` : json.message ? `: ${json.message}` : ""}`);
       }
       const shot = json.screenshot || {};
-      if (!shot.success || !shot.data) throw new Error(`screenshot failed: ${shot.error_code || shot.message || "no data"}`);
+      if (!shot.success || !shot.data) throw new Error(`screenshot failed: ${[shot.error_code, shot.message].filter(Boolean).join(": ") || "no data"}`);
       return {
         png: Buffer.from(shot.data.split(",")[1], "base64"),
         markdown: json.markdown?.success ? json.markdown.data : null,
@@ -343,7 +350,8 @@ function renderCrop(img, crop, boxes) {
 export function textDiff(before, after, maxLines = 25) {
   const norm = (t) => (t || "").split("\n").map((l) => l.trim()).filter(Boolean);
   const A = norm(before), B = norm(after);
-  if (A.length * B.length > 4_000_000) return { added: null, removed: null, lines: [] };
+  // Too big to diff line by line: say so rather than reporting "no text changed".
+  if (A.length * B.length > 4_000_000) return null;
   const dp = Array.from({ length: A.length + 1 }, () => new Uint32Array(B.length + 1));
   for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--) dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
   const lines = [];
@@ -404,17 +412,46 @@ export function routesFromRepoFiles(files) {
 
 // Keep only same-site page paths (no assets or API routes), "/" first, then shallow pages first.
 export function normalizePages(urls, baseUrl, first = []) {
-  const host = new URL(baseUrl).host;
+  // Map often returns www.example.com links for example.com (or the other way round): treat them as one site.
+  const site = (h) => h.replace(/^www\./, "");
+  const host = site(new URL(baseUrl).host);
   const out = new Set();
   for (const u of [...first, ...urls]) {
     let path;
-    try { const x = new URL(u, baseUrl); if (x.host !== host) continue; path = x.pathname; } catch { continue; }
+    try { const x = new URL(u, baseUrl); if (site(x.host) !== host) continue; path = x.pathname; } catch { continue; }
     if (/^\/(api|_next|_vercel)(\/|$)/.test(path) || /\.(?!html?$)[a-z0-9]{2,5}$/i.test(path)) continue;
     if (path.length > 1) path = path.replace(/\/$/, "") || "/";
     out.add(path);
   }
+  first = first.map((p) => normalizePath(p, baseUrl));
   const rest = [...out].filter((p) => p !== "/" && !first.includes(p)).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
   return [...new Set([...(out.has("/") ? ["/"] : []), ...first.filter((p) => out.has(p)), ...rest])];
+}
+
+// "fullPage" (default), "viewport", or a CSS selector for one element.
+export function parseArea(value) {
+  const v = String(value || "").trim();
+  if (!v || /^full[-_ ]?page$|^full$/i.test(v)) return "fullPage";
+  if (/^viewport$/i.test(v)) return "viewport";
+  return { selector: v };
+}
+export const areaLabel = (a) => (typeof a === "object" ? a.selector : a === "viewport" ? "viewport" : "");
+
+// "PATH AREA" lines, e.g. "/pricing #plans" or "/ viewport". Keys are normalized like page paths.
+export function parseAreas(text, baseUrl) {
+  const out = new Map();
+  for (const line of parsePages(text)) {
+    const m = line.match(/^(\S+)\s+(.+)$/);
+    if (!m) throw new Error(`areas: "${line}" should be a path then an area, e.g. "/pricing #plans".`);
+    out.set(normalizePath(m[1], baseUrl), parseArea(m[2]));
+  }
+  return out;
+}
+
+export function normalizePath(p, baseUrl) {
+  let path;
+  try { path = new URL(p, baseUrl).pathname; } catch { return p; }
+  return path.length > 1 ? path.replace(/\/$/, "") || "/" : path;
 }
 
 export function parsePages(text) {
@@ -456,12 +493,13 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
     return L.join("\n");
   }
   const ok = results.length - errors.length;
+  const noun = (r) => (r.area && typeof r.area === "object" ? "element" : r.area === "viewport" ? "screen" : "page");
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
   L.push(
     errors.length === results.length
       ? `⚠️ **Couldn't compare any pages.** Nothing was checked, so this is not a pass. See the errors below.`
       : changed.length
-        ? `**${changed.length} of ${ok}** page${ok > 1 ? "s" : ""} look different on the preview compared with production.${errors.length ? ` ⚠️ ${plural(errors.length, "page")} couldn't be compared.` : ""}`
+        ? `**${changed.length} of ${ok}** page${ok > 1 ? "s look" : " looks"} different on the preview compared with production.${errors.length ? ` ⚠️ ${plural(errors.length, "page")} couldn't be compared.` : ""}`
         : errors.length
           ? `No visual changes on ${plural(ok, "page")}, but ⚠️ ${plural(errors.length, "page")} couldn't be compared.`
           : `No visual changes on ${plural(ok, "page")}. ✅`,
@@ -472,11 +510,11 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
   for (const r of changed) {
     const t = r.text;
     L.push(
-      `### \`${r.path}\` · ${r.diff.percent.toFixed(1)}% of the page changed${r.diff.heightChange ? ` · page ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
+      `### \`${r.path}\`${r.area && typeof r.area === "object" ? ` (\`${r.area.selector}\`)` : ""} · ${r.diff.percent.toFixed(1)}% of the ${noun(r)} changed${r.diff.heightChange ? ` · ${noun(r)} ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
       "",
-      ...(summarizeText(t).length ? ["**What changed**", "", ...summarizeText(t).map((x) => `- ${x}`), ""] : t && !t.lines.length ? ["<sub>No text changed on this page, so this may be animation or a style change.</sub>", ""] : []),
+      ...(summarizeText(t).length ? [`**What changed${r.area && typeof r.area === "object" ? " on the page" : ""}**`, "", ...summarizeText(t).map((x) => `- ${x}`), ""] : t && !t.lines.length ? ["<sub>No text changed on this page, so this may be animation or a style change.</sub>", ""] : []),
       ...(t && !t.lines.length ? (r.diff.shots || []).slice(0, 1) : r.diff.shots || []).flatMap((sh, i, all) => [
-        `**${all.length > 1 ? `Change ${i + 1} of ${all.length}: ` : ""}${sh.desc || "Changed"}** <sub>${sh.y}px down the page</sub>`,
+        `**${all.length > 1 ? `Change ${i + 1} of ${all.length}: ` : ""}${sh.desc || "Changed"}** <sub>${sh.y}px down the ${noun(r)}</sub>`,
         "",
         "Production",
         "",

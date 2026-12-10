@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { ContextDev, diffImages, textDiff, parsePages, nextRoutesFromFiles, routesFromRepoFiles, normalizePages, joinUrl, slug, buildReport, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
+import { ContextDev, diffImages, textDiff, parsePages, parseArea, parseAreas, normalizePath, nextRoutesFromFiles, routesFromRepoFiles, normalizePages, joinUrl, slug, buildReport, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
 
 const input = (n, d = "") => {
   const v = process.env[`INPUT_${n.toUpperCase()}`];
@@ -67,7 +67,8 @@ async function pool(items, n, fn) {
 async function main() {
   const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
   const ds = event.deployment_status;
-  if (ds && !input("preview-url")) {
+  // On deployment_status, only finished preview deployments are worth capturing, even with preview-url set.
+  if (ds) {
     if (ds.state !== "success") return log(`Deployment is ${ds.state}; nothing to compare yet.`);
     if (/prod/i.test(event.deployment?.environment || "") || event.deployment?.production_environment) return log("Production deployment; skipping.");
   }
@@ -94,13 +95,18 @@ async function main() {
     if (host.length > 63) log(`::warning::${host} is longer than 63 characters, so Vercel shortens it and this URL may not exist. Use a shorter branch name or set preview-url directly.`);
   }
   const waitFor = input("wait-for");
+  if (waitFor && !sha) log(`::warning::wait-for is set, but this run has no commit to check, so it isn't waiting for "${waitFor}".`);
   if (waitFor && sha) await waitForStatus(gh, sha, waitFor, Number(input("wait-timeout", "900")), log);
 
   const apiKey = input("context-api-key");
   console.log(`::add-mask::${apiKey}`);
-  const threshold = Number(input("threshold", "0.5"));
-  const maxPages = Number(input("max-pages", "10"));
-  const [vw, vh] = input("viewport", "1440x900").split("x").map(Number);
+  const num = (name, d) => { const v = Number(input(name, String(d))); if (!Number.isFinite(v) || v < 0) throw new Error(`${name} must be a number.`); return v; };
+  const threshold = num("threshold", 0.5);
+  const maxPages = num("max-pages", 10);
+  const [vw, vh] = input("viewport", "1440x900").toLowerCase().split("x").map(Number);
+  const wait = input("wait", "1500");
+  const theme = input("theme").toLowerCase();
+  if (theme && !["light", "dark"].includes(theme)) throw new Error("theme must be light or dark.");
   let headers = {};
   if (input("preview-headers")) {
     try { headers = JSON.parse(input("preview-headers")); } catch { throw new Error("preview-headers must be a JSON object."); }
@@ -109,11 +115,17 @@ async function main() {
   if (bypass) { console.log(`::add-mask::${bypass}`); headers = { "x-vercel-protection-bypass": bypass, "x-vercel-set-bypass-cookie": "true", ...headers }; }
 
 
-  const prod = new ContextDev({ apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 } });
-  const prev = new ContextDev({ apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 }, headers });
-  const viewportPages = new Set(parsePages(input("viewport-pages")));
+  const opts = { apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 }, waitFor: /^\d+$/.test(wait) ? Number(wait) : wait, theme: theme || undefined, retryMs: Number(process.env.CVD_RETRY_MS || 5000) };
+  const prod = new ContextDev(opts);
+  const prev = new ContextDev({ ...opts, headers });
+  // What to capture on each page: the area input for all pages, viewport-pages and areas per page.
+  const defaultArea = parseArea(input("area", "fullPage"));
+  const areas = parseAreas(input("areas"), baseUrl);
+  for (const p of parsePages(input("viewport-pages"))) if (!areas.has(normalizePath(p, baseUrl))) areas.set(normalizePath(p, baseUrl), "viewport");
+  const areaFor = (p) => areas.get(p) ?? defaultArea;
   const listed = parsePages(input("pages", "auto"));
-  let pages = listed.filter((p) => p !== "auto");
+  // Pages named in areas or viewport-pages are compared too, ahead of auto-found ones.
+  let pages = [...new Set([...listed.filter((p) => p !== "auto"), ...areas.keys()])];
   let changedRoutes = [];
   if ((input("detect-pages", "false") === "true" || listed.includes("auto")) && prNumber) {
     try { changedRoutes = routesFromRepoFiles(await gh.changedFiles(prNumber)); } catch (e) { log(`Couldn't list changed files (${e.message}).`); }
@@ -125,7 +137,7 @@ async function main() {
       try { found.push(...routesFromRepoFiles((await gh.req("GET", `/repos/${repo}/git/trees/${sha}?recursive=1`)).tree.filter((t) => t.type === "blob").map((t) => t.path))); } catch (e) { log(`Couldn't read the repo's files (${e.message}).`); }
     }
     found.push("/");
-    try { found.push(...(await prod.mapUrls(new URL(baseUrl).host))); } catch (e) { log(`Couldn't map ${baseUrl} (${e.message}).`); }
+    try { found.push(...(await prod.mapUrls(new URL(baseUrl).hostname))); } catch (e) { log(`Couldn't map ${baseUrl} (${e.message}).`); }
   }
   pages = normalizePages([...pages, ...found], baseUrl, [...pages, ...changedRoutes]);
   log(`Pages to compare: ${pages.join(", ")}`);
@@ -136,17 +148,18 @@ async function main() {
   // Free plan allows 2 concurrent requests.
   const results = await pool(pages, 1, async (p) => {
     try {
-      const [a, b] = await Promise.all([prod.capture(joinUrl(baseUrl, p), { fullPage: !viewportPages.has(p) }), prev.capture(joinUrl(previewUrl, p), { fullPage: !viewportPages.has(p) })]);
+      const area = areaFor(p);
+      const [a, b] = await Promise.all([prod.capture(joinUrl(baseUrl, p), { area }), prev.capture(joinUrl(previewUrl, p), { area })]);
       credits += (a.credits || 0) + (b.credits || 0);
       if (/Log in to Vercel|vercel\.com\/sso-api|Authentication Required/i.test(b.markdown || "") && !/Log in to Vercel/i.test(a.markdown || "")) {
         throw new Error("the preview shows a Vercel login page. In Vercel go to Settings → Deployment Protection → Protection Bypass for Automation, save it as a repo secret, and set vercel-bypass-secret: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}");
       }
       const diff = diffImages(a.png, b.png);
       log(`${p}: ${diff.percent.toFixed(2)}% changed`);
-      return { path: p, before: a, after: b, diff, text: a.markdown != null && b.markdown != null ? textDiff(a.markdown, b.markdown) : null };
+      return { path: p, area, before: a, after: b, diff, text: a.markdown != null && b.markdown != null ? textDiff(a.markdown, b.markdown) : null };
     } catch (e) {
       log(`${p}: ${e.message}`);
-      return { path: p, error: e.message };
+      return { path: p, area: areaFor(p), error: e.message };
     }
   });
 

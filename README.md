@@ -55,7 +55,23 @@ jobs:
 
 On every PR it waits for Vercel to finish the preview, finds every page (routes in your repo, static `.html` files, and the live site's links via Context.dev Map), screenshots both sites, and comments with a list of what changed and a boxed before/after crop of each change.
 
-If a page has a fixed or 3D background, full-page captures repeat it. List those pages under `viewport-pages` to capture just one screen. To re-check a PR, run the workflow from the Actions tab with its number.
+To re-check a PR, run the workflow from the Actions tab with its number.
+
+### Full page, one screen, or one element
+
+By default each page is captured full length. Context.dev can also capture just the [viewport or a single element](https://docs.context.dev/scrape/screenshot), which is handy for a pricing table, a nav bar, or a page with a fixed or 3D background (full-page captures repeat it):
+
+```yaml
+          area: fullPage          # or viewport, or a CSS selector such as main
+          areas: |                # per-page overrides: PATH AREA
+            /pricing #plans
+            /3d-demo viewport
+          viewport: 390x844       # mobile
+          theme: dark
+          wait: "#app-loaded"     # milliseconds, or a selector to wait for
+```
+
+An element selector must match exactly one visible element on both sites, or that page is reported as not compared with Context.dev's reason.
 
 ### Other setups
 
@@ -72,11 +88,15 @@ If a page has a fixed or 3D background, full-page captures repeat it. List those
 | `wait-for` | empty | Commit status or check to wait for first, e.g. `Vercel` |
 | `wait-timeout` | `900` | Seconds to wait |
 | `pages` | `auto` | Paths to compare, one per line. `auto` finds every page; mix it with extra paths |
-| `viewport-pages` | empty | Pages to capture as one screen (fixed or 3D backgrounds) |
+| `area` | `fullPage` | What to capture: `fullPage`, `viewport`, or a CSS selector for one element |
+| `areas` | empty | Per-page overrides, one `PATH AREA` per line, e.g. `/pricing #plans` |
+| `viewport-pages` | empty | Pages to capture as one screen (same as `PATH viewport` in `areas`) |
 | `detect-pages` | `false` | With an explicit `pages` list, also check pages whose files changed in the PR (on by default with `auto`) |
 | `threshold` | `0.5` | Percent of the page that must change to count |
 | `max-pages` | `10` | Cap per run; each page costs two captures |
-| `viewport` | `1440x900` | Capture viewport |
+| `viewport` | `1440x900` | Capture viewport, e.g. `390x844` for mobile |
+| `theme` | browser default | `light` or `dark` |
+| `wait` | `1500` | Milliseconds to wait before capturing, or a CSS selector to wait for |
 | `vercel-bypass-secret` | empty | Vercel Protection Bypass for Automation secret |
 | `preview-headers` | empty | JSON headers for the preview only, e.g. a Vercel protection bypass |
 | `assets-branch` | `visual-diff-assets` | Where screenshots are stored |
@@ -88,10 +108,10 @@ Outputs: `changed-count`, `report`.
 
 ## Notes
 
-- Captures are always fresh (`maxAgeMs: 0`), full page unless listed in `viewport-pages`, with cookie banners and popups dismissed.
+- Captures are always fresh (`maxAgeMs: 0`), full page unless you set `area`, with cookie banners and popups dismissed.
 - Each page costs two captures, plus one Map call per run when `pages` is `auto`. The free plan's 1,000 credits cover about 50 runs of 10 pages.
 - Both URLs must be reachable from the internet. If the preview shows a Vercel login page, the action says so and explains the fix instead of posting a useless diff.
-- Pages are compared one at a time so the free plan's concurrency limit isn't hit. Rate limits are retried.
+- Pages are compared one at a time so the free plan's concurrency limit isn't hit. Rate limits are retried, and timeouts or server errors are retried once.
 
 ## Tests
 
