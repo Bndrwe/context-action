@@ -540,7 +540,7 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits, 
   for (const r of changed) {
     const t = r.text;
     L.push(
-      `### \`${r.path}\`${r.area && typeof r.area === "object" ? ` (\`${r.area.selector}\`)` : ""} · ${r.diff.percent >= 0.1 ? r.diff.percent.toFixed(1) : r.diff.percent > 0 ? "<0.1" : "0"}% of the ${noun(r)} changed${r.diff.heightChange ? ` · ${noun(r)} ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
+      `### \`${r.path}\`${r.aliases?.length ? ` (same page as ${r.aliases.map((a) => `\`${a}\``).join(", ")})` : ""}${r.area && typeof r.area === "object" ? ` (\`${r.area.selector}\`)` : ""} · ${r.diff.percent >= 0.1 ? r.diff.percent.toFixed(1) : r.diff.percent > 0 ? "<0.1" : "0"}% of the ${noun(r)} changed${r.diff.heightChange ? ` · ${noun(r)} ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
       "",
       ...(summarizeText(t).length ? [`**What changed${r.area && typeof r.area === "object" ? " on the page" : ""}**`, "", ...summarizeText(t).map((x) => `- ${x}`), ""] : t && !t.lines.length ? ["<sub>No text changed on this page, so this may be animation or a style change.</sub>", ""] : []),
       ...(t && !t.lines.length ? (r.diff.shots || []).slice(0, 1) : r.diff.shots || []).flatMap((sh, i, all) => [
@@ -563,7 +563,7 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits, 
       L.push(`<details><summary>Text changes (+${t.added} / −${t.removed} lines)</summary>`, "", "```diff", ...t.lines.map((l) => l.slice(0, 200)), ...(t.truncated ? ["…"] : []), "```", "", "</details>", "");
     }
   }
-  if (same.length) L.push(`Unchanged: ${same.map((r) => `\`${r.path}\``).join(", ")}`, "");
+  if (same.length) L.push(`Unchanged: ${same.map((r) => [r.path, ...(r.aliases || [])].map((p) => `\`${p}\``).join(" = ")).join(", ")}`, "");
   if (errors.length) L.push(`⚠️ Couldn't compare: ${errors.map((r) => `\`${r.path}\` (${r.error})`).join("; ")}`, "");
   L.push(`<sub>Screenshots by [Context.dev](https://context.dev)${credits ? ` · ${credits} credits used` : ""}</sub>`);
   return L.join("\n");

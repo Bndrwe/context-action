@@ -232,6 +232,7 @@ test("e2e: area, areas and screenshot options reach Context.dev; pending deploym
       const p = spawn(process.execPath, [path.join(here, "..", "src", "main.mjs")], {
         env: {
           PATH: process.env.PATH, CONTEXT_DEV_API_URL: ctxUrl, GITHUB_API_URL: "http://127.0.0.1:9", GITHUB_REPOSITORY: "acme/site", GITHUB_EVENT_PATH: path.join(dir, "event.json"),
+          GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
           "INPUT_CONTEXT-API-KEY": "ctx_test", "INPUT_BASE-URL": "https://acme.com", "INPUT_PREVIEW-URL": "https://pr.acme.dev", INPUT_COMMENT: "false", "INPUT_GITHUB-TOKEN": "gh", ...extra,
         },
       });
@@ -254,6 +255,11 @@ test("e2e: area, areas and screenshot options reach Context.dev; pending deploym
     assert.deepStrictEqual(calls[0].sharedParams.viewport, { width: 390, height: 844 });
     assert.strictEqual(calls[0].sharedParams.theme, "dark");
     assert.strictEqual(calls[0].sharedParams.waitFor, "#ready");
+
+    // Two paths serving the same page are reported once.
+    r = await run({}, { INPUT_PAGES: "/\n/index-copy", "INPUT_GITHUB-TOKEN": "gh" });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(fs.readFileSync(path.join(dir, "summary"), "utf8"), /Unchanged: `\/` = `\/index-copy`\n/);
 
     r = await run({}, { INPUT_PAGES: "/", INPUT_THEME: "purple" });
     assert.strictEqual(r.code, 1);

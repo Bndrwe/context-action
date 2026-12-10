@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { ContextDev, limiter, isChanged, diffImages, textDiff, parsePages, parseArea, parseAreas, normalizePath, nextRoutesFromFiles, routesFromRepoFiles, normalizePages, joinUrl, slug, buildReport, commentKey, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
 
 const input = (n, d = "") => {
@@ -174,6 +175,15 @@ async function main() {
     }
   });
 
+  // Rewrites can serve one page at two paths (e.g. / and /index.html). When both captures match byte for
+  // byte, report it once and list the other path with it.
+  const byId = new Map();
+  for (const r of [...results]) {
+    if (r.error) continue;
+    const id = createHash("sha1").update(r.before.png).update(r.after.png).digest("hex");
+    const first = byId.get(id);
+    if (first) { (first.aliases ||= []).push(r.path); results.splice(results.indexOf(r), 1); } else byId.set(id, r);
+  }
   const changed = results.filter((r) => isChanged(r, threshold));
   if (changed.length) {
     const runDir = `pr-${prNumber || "manual"}/${process.env.GITHUB_RUN_ID || Date.now()}-${process.env.GITHUB_RUN_ATTEMPT || 1}`;
