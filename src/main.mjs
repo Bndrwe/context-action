@@ -160,7 +160,9 @@ async function main() {
   const results = await pool(pages, 1, async (p) => {
     try {
       const area = areaFor(p);
-      const side = (name) => (e) => { e.message = `${name}: ${e.message}`; throw e; };
+      // A wait selector that never appears makes Context.dev give up on the page with a generic error.
+      const waitHint = typeof opts.waitFor === "string" ? ` (is there an element matching the wait selector "${opts.waitFor}" on this page?)` : "";
+      const side = (name) => (e) => { e.message = `${name}: ${e.message}${waitHint && /WEBSITE_ACCESS_ERROR|408|TIMEOUT/i.test(e.message) ? waitHint : ""}`; throw e; };
       const [a, b] = await Promise.all([prod.capture(joinUrl(baseUrl, p), { area }).catch(side("production")), prev.capture(joinUrl(previewUrl, p), { area }).catch(side("preview"))]);
       credits += (a.credits || 0) + (b.credits || 0);
       if (/Log in to Vercel|vercel\.com\/sso-api|Authentication Required/i.test(b.markdown || "") && !/Log in to Vercel/i.test(a.markdown || "")) {
