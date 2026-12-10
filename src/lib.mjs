@@ -46,8 +46,11 @@ export class ContextDev {
         headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (res.status === 429 && attempt < 3) {
-        await new Promise((r) => setTimeout(r, Math.min(30, Number(res.headers.get("retry-after")) || this.retryMs / 1000) * 1000));
+      // Rate or concurrency limit (e.g. several PRs running at once on the free plan's 2 slots): back off
+      // with jitter so parallel runs don't retry in lockstep.
+      if (res.status === 429 && attempt < 8) {
+        const after = Number(res.headers.get("retry-after")) * 1000 || this.retryMs * 2 ** Math.min(attempt, 3);
+        await new Promise((r) => setTimeout(r, Math.min(30000, after) * (1 + Math.random())));
         continue;
       }
       // Timeouts and server errors are usually transient: retry once.
@@ -485,14 +488,17 @@ export const slug = (p) => (p.replace(/^https?:\/\//, "").replace(/[^a-zA-Z0-9]+
 
 // A page counts as changed when enough pixels changed, or when its text changed at all: a one-word copy
 // edit can be far below the pixel threshold but is exactly what a reviewer wants to see.
+export const commentKey = (key) => `<!-- context-visual-diff:${String(key).replace(/--/g, "")} -->`;
+
 export const isChanged = (r, threshold) => !r.error && (r.diff.percent >= threshold || (r.text?.lines?.length > 0 && r.diff.percent > 0));
 
-export function buildReport(results, { threshold, baseUrl, previewUrl, credits }) {
+export function buildReport(results, { threshold, baseUrl, previewUrl, credits, key }) {
   // Pages whose text changed first: those are almost always real edits. Pixel-only changes can be animation.
   const changed = results.filter((r) => isChanged(r, threshold)).sort((a, b) => (b.text?.lines?.length ? 1 : 0) - (a.text?.lines?.length ? 1 : 0) || b.diff.percent - a.diff.percent);
   const same = results.filter((r) => !r.error && !isChanged(r, threshold));
   const errors = results.filter((r) => r.error);
-  const L = [MARKER, "## Visual changes", ""];
+  // The key marker lets comment-mode: update find this job's own comment, not another workflow's or job's.
+  const L = [MARKER, ...(key ? [commentKey(key)] : []), "## Visual changes", ""];
   if (!results.length) {
     L.push("No pages to compare. Set `pages`, or turn on `detect-pages` for a Next.js app.");
     return L.join("\n");

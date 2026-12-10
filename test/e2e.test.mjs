@@ -171,7 +171,7 @@ test("e2e: Vercel deployment_status run compares prod vs preview, stores images 
     assert.match(c, /Text changes \(\+2 \/ −1 lines\)/);
     assert.match(c, /\+ Team plan/);
     assert.match(c, /Unchanged: `\/`/);
-    assert.match(c, /Couldn't compare: `\/broken` \(screenshot failed: WEBSITE_NOT_FOUND\)/);
+    assert.match(c, /Couldn't compare: `\/broken` \(production: screenshot failed: WEBSITE_NOT_FOUND\)/);
     assert.match(c, /4 credits used/);
     assert.ok(fs.existsSync(path.join(dir, "shots", "pricing-after-full.png")));
     assert.match(fs.readFileSync(path.join(dir, "out"), "utf8"), /changed-count<<__CVD_EOF__\n1\n/);
@@ -270,4 +270,50 @@ test("unit: a small copy edit counts as a change even under the pixel threshold"
   assert.match(rep, /Changed “Writing” → “Essay”/);
   const still = buildReport([{ ...r, text: textDiff("A", "A") }], { threshold: 0.5, baseUrl: "https://a.com", previewUrl: "https://b.com" });
   assert.match(still, /No visual changes/);
+});
+
+test("e2e: comment-mode update edits only this job's comment; 429s back off and retry", async () => {
+  let ctxN = 0;
+  const ctx = http.createServer((req, res) => {
+    let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => {
+      if (++ctxN <= 2) { res.writeHead(429, { "Retry-After": "0" }); return res.end("{}"); }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ screenshot: { success: true, data: dataUrl(png(50, 50)) }, markdown: { success: true, data: "# Same" } }));
+    });
+  });
+  const edits = [], posts = [];
+  const existing = [
+    { id: 1, body: `${MARKER}\n<!-- context-visual-diff:Visual diff/other-job -->\nold other` },
+    { id: 2, body: `${MARKER}\n<!-- context-visual-diff:Visual diff/mine -->\nold mine` },
+  ];
+  const github = http.createServer((req, res) => {
+    let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => {
+      const send = (o) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
+      if (req.method === "GET" && req.url.startsWith("/repos/acme/site/issues/3/comments")) return send(existing);
+      if (req.method === "PATCH") { edits.push(req.url); return send({}); }
+      if (req.method === "POST") { posts.push(req.url); return send({}); }
+      send({});
+    });
+  });
+  const [ctxUrl, ghUrl] = await Promise.all([listen(ctx), listen(github)]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cvd-"));
+  fs.writeFileSync(path.join(dir, "event.json"), "{}");
+  try {
+    const r = await new Promise((resolve) => {
+      const p = spawn(process.execPath, [path.join(here, "..", "src", "main.mjs")], {
+        env: {
+          PATH: process.env.PATH, CONTEXT_DEV_API_URL: ctxUrl, GITHUB_API_URL: ghUrl, GITHUB_REPOSITORY: "acme/site", GITHUB_EVENT_PATH: path.join(dir, "event.json"),
+          GITHUB_WORKFLOW: "Visual diff", GITHUB_JOB: "mine", CVD_RETRY_MS: "1",
+          "INPUT_CONTEXT-API-KEY": "k", "INPUT_BASE-URL": "https://acme.com", "INPUT_PREVIEW-URL": "https://pr.acme.dev", INPUT_PAGES: "/", "INPUT_PR-NUMBER": "3", "INPUT_COMMENT-MODE": "update", "INPUT_GITHUB-TOKEN": "gh",
+        },
+      });
+      let out = ""; p.stdout.on("data", (d) => (out += d)); p.on("close", (code) => resolve({ code, out }));
+    });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /\/: 0\.00% changed/);
+    assert.deepStrictEqual(edits, ["/repos/acme/site/issues/comments/2"]);
+    assert.deepStrictEqual(posts, []);
+  } finally {
+    ctx.close(); github.close();
+  }
 });

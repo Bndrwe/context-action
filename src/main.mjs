@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { ContextDev, isChanged, diffImages, textDiff, parsePages, parseArea, parseAreas, normalizePath, nextRoutesFromFiles, routesFromRepoFiles, normalizePages, joinUrl, slug, buildReport, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
+import { ContextDev, isChanged, diffImages, textDiff, parsePages, parseArea, parseAreas, normalizePath, nextRoutesFromFiles, routesFromRepoFiles, normalizePages, joinUrl, slug, buildReport, commentKey, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
 
 const input = (n, d = "") => {
   const v = process.env[`INPUT_${n.toUpperCase()}`];
@@ -54,11 +54,11 @@ class GitHub {
       return Object.fromEntries(files.map((f) => [f.path, `https://github.com/${this.repo}/raw/${c.sha}/${f.path}`]));
     }
   }
-  async upsertComment(number, body, mode = "new") {
+  async upsertComment(number, body, mode = "new", key = MARKER) {
     if (mode === "new") return this.req("POST", `/repos/${this.repo}/issues/${number}/comments`, { body });
     for (let page = 1; page <= 10; page++) {
       const list = await this.req("GET", `/repos/${this.repo}/issues/${number}/comments?per_page=100&page=${page}`);
-      const mine = list.find((c) => c.body?.includes(MARKER));
+      const mine = list.find((c) => c.body?.includes(key));
       if (mine) return this.req("PATCH", `/repos/${this.repo}/issues/comments/${mine.id}`, { body });
       if (list.length < 100) break;
     }
@@ -158,7 +158,8 @@ async function main() {
   const results = await pool(pages, 1, async (p) => {
     try {
       const area = areaFor(p);
-      const [a, b] = await Promise.all([prod.capture(joinUrl(baseUrl, p), { area }), prev.capture(joinUrl(previewUrl, p), { area })]);
+      const side = (name) => (e) => { e.message = `${name}: ${e.message}`; throw e; };
+      const [a, b] = await Promise.all([prod.capture(joinUrl(baseUrl, p), { area }).catch(side("production")), prev.capture(joinUrl(previewUrl, p), { area }).catch(side("preview"))]);
       credits += (a.credits || 0) + (b.credits || 0);
       if (/Log in to Vercel|vercel\.com\/sso-api|Authentication Required/i.test(b.markdown || "") && !/Log in to Vercel/i.test(a.markdown || "")) {
         throw new Error("the preview shows a Vercel login page. In Vercel go to Settings → Deployment Protection → Protection Bypass for Automation, save it as a repo secret, and set vercel-bypass-secret: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}");
@@ -190,14 +191,15 @@ async function main() {
     }
   }
 
-  const report = buildReport(results, { threshold, baseUrl, previewUrl, credits });
+  const key = `${process.env.GITHUB_WORKFLOW || ""}/${process.env.GITHUB_JOB || ""}`;
+  const report = buildReport(results, { threshold, baseUrl, previewUrl, credits, key });
   const failed = results.filter((r) => r.error);
   if (failed.length && failed.length < results.length) log(`::warning::Couldn't compare ${failed.map((r) => r.path).join(", ")}.`);
   setOutput("changed-count", changed.length);
   setOutput("report", report);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + "\n");
   if (input("comment", "true") === "true" && prNumber) {
-    try { await gh.upsertComment(prNumber, report, input("comment-mode", "new")); } catch (e) { log(`::warning::Couldn't post the PR comment (${e.message}).`); }
+    try { await gh.upsertComment(prNumber, report, input("comment-mode", "new"), commentKey(key)); } catch (e) { log(`::warning::Couldn't post the PR comment (${e.message}).`); }
   }
   if (input("fail-on-change", "false") === "true" && changed.length) {
     console.log(`::error::${changed.length} page(s) changed visually.`);
