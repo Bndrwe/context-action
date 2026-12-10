@@ -6,10 +6,28 @@ export const DEFAULT_API = "https://api.context.dev/v1";
 
 // ---------- Context.dev ----------
 
+// Runs at most n tasks at once. Shared by the production and preview clients so the whole run never has
+// more than n Context.dev requests in flight (the free plan allows 2).
+export function limiter(n = 2) {
+  let active = 0;
+  const queue = [];
+  const next = () => { if (active < n && queue.length) { active++; queue.shift()(); } };
+  return (fn) => new Promise((resolve, reject) => {
+    queue.push(() => Promise.resolve().then(fn).then(resolve, reject).finally(() => { active--; next(); }));
+    next();
+  });
+}
+
 export class ContextDev {
-  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 1500, theme, retryMs = 5000 }) {
+  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 1500, theme, retryMs = 5000, limit = limiter(2) }) {
     if (!apiKey) throw new Error("A Context.dev API key is required for screenshots. Get a free one at context.dev (no card needed).");
-    Object.assign(this, { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), fetch: fetchImpl, headers, viewport, waitFor, theme, retryMs });
+    // Every request, body included, goes through the limiter; a retry's wait happens outside it.
+    const send = (...a) => limit(async () => {
+      const r = await fetchImpl(...a);
+      const text = await r.text().catch(() => "");
+      return { ok: r.ok, status: r.status, headers: r.headers, json: async () => JSON.parse(text) };
+    });
+    Object.assign(this, { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), fetch: send, headers, viewport, waitFor, theme, retryMs });
   }
 
   // Map URLs: every page Context.dev can find on a site.

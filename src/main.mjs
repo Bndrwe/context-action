@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { ContextDev, isChanged, diffImages, textDiff, parsePages, parseArea, parseAreas, normalizePath, nextRoutesFromFiles, routesFromRepoFiles, normalizePages, joinUrl, slug, buildReport, commentKey, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
+import { ContextDev, limiter, isChanged, diffImages, textDiff, parsePages, parseArea, parseAreas, normalizePath, nextRoutesFromFiles, routesFromRepoFiles, normalizePages, joinUrl, slug, buildReport, commentKey, MARKER, vercelSlug, waitForStatus } from "./lib.mjs";
 
 const input = (n, d = "") => {
   const v = process.env[`INPUT_${n.toUpperCase()}`];
@@ -124,7 +124,9 @@ async function main() {
   if (bypass) { console.log(`::add-mask::${bypass}`); headers = { "x-vercel-protection-bypass": bypass, "x-vercel-set-bypass-cookie": "true", ...headers }; }
 
 
-  const opts = { apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 }, waitFor: /^\d+$/.test(wait) ? Number(wait) : wait, theme: theme || undefined, retryMs: Number(process.env.CVD_RETRY_MS || 5000) };
+  const maxConcurrent = num("max-concurrent", 2);
+  if (maxConcurrent < 1 || !Number.isInteger(maxConcurrent)) throw new Error("max-concurrent must be a whole number, 1 or more.");
+  const opts = { limit: limiter(maxConcurrent), apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 }, waitFor: /^\d+$/.test(wait) ? Number(wait) : wait, theme: theme || undefined, retryMs: Number(process.env.CVD_RETRY_MS || 5000) };
   const prod = new ContextDev(opts);
   const prev = new ContextDev({ ...opts, headers });
   // What to capture on each page: the area input for all pages, viewport-pages and areas per page.
@@ -154,7 +156,6 @@ async function main() {
 
 
   let credits = 0;
-  // Free plan allows 2 concurrent requests.
   const results = await pool(pages, 1, async (p) => {
     try {
       const area = areaFor(p);

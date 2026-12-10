@@ -48,6 +48,10 @@ inputs:
     description: "Maximum pages per run (each page costs two captures)."
     required: false
     default: "10"
+  max-concurrent:
+    description: "Most Context.dev requests in flight at once. The free plan allows 2. Set 1 to capture strictly one page at a time, e.g. when several workflows share one key."
+    required: false
+    default: "2"
   viewport:
     description: "Viewport as WIDTHxHEIGHT, e.g. 390x844 for mobile."
     required: false
@@ -126,6 +130,7 @@ runs:
         INPUT_DETECT-PAGES: ${{ inputs.detect-pages }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
         INPUT_MAX-PAGES: ${{ inputs.max-pages }}
+        INPUT_MAX-CONCURRENT: ${{ inputs.max-concurrent }}
         INPUT_VIEWPORT: ${{ inputs.viewport }}
         INPUT_THEME: ${{ inputs.theme }}
         INPUT_WAIT: ${{ inputs.wait }}

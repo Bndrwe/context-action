@@ -94,6 +94,7 @@ An element selector must match exactly one visible element on both sites, or tha
 | `detect-pages` | `false` | With an explicit `pages` list, also check pages whose files changed in the PR (on by default with `auto`) |
 | `threshold` | `0.5` | Percent of the page that must change to count |
 | `max-pages` | `10` | Cap per run; each page costs two captures |
+| `max-concurrent` | `2` | Most Context.dev requests at once. `1` captures strictly one at a time |
 | `viewport` | `1440x900` | Capture viewport, e.g. `390x844` for mobile |
 | `theme` | browser default | `light` or `dark` |
 | `wait` | `1500` | Milliseconds to wait before capturing, or a CSS selector to wait for |
@@ -111,7 +112,7 @@ Outputs: `changed-count`, `report`.
 - Captures are always fresh (`maxAgeMs: 0`), full page unless you set `area`, with cookie banners and popups dismissed.
 - Each page costs two captures, plus one Map call per run when `pages` is `auto`. The free plan's 1,000 credits cover about 50 runs of 10 pages.
 - Both URLs must be reachable from the internet. If the preview shows a Vercel login page, the action says so and explains the fix instead of posting a useless diff.
-- Pages are compared one at a time so the free plan's concurrency limit isn't hit. Rate limits are retried, and timeouts or server errors are retried once.
+- The free plan allows 2 requests at once, so by default the action never has more than 2 in flight. If several workflows or jobs share one key, set `max-concurrent: 1` and chain the jobs with `needs:` so they run in sequence. Rate limits are retried with backoff, and timeouts or server errors are retried once.
 
 ## Tests
 

@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
-import { ContextDev, parseArea, parseAreas, routesFromRepoFiles, normalizePages, summarizeText, vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
+import { limiter, ContextDev, parseArea, parseAreas, routesFromRepoFiles, normalizePages, summarizeText, vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${s.address().port}`)));
@@ -315,5 +315,17 @@ test("e2e: comment-mode update edits only this job's comment; 429s back off and 
     assert.deepStrictEqual(posts, []);
   } finally {
     ctx.close(); github.close();
+  }
+});
+
+test("unit: limiter keeps Context.dev requests to max-concurrent", async () => {
+  for (const n of [1, 2]) {
+    let active = 0, peak = 0;
+    const ok = JSON.stringify({ screenshot: { success: true, data: "data:image/png;base64," + png(10, 10).toString("base64") } });
+    const fetchImpl = async () => { active++; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 15)); active--; return new Response(ok); };
+    const limit = limiter(n);
+    const a = new ContextDev({ apiKey: "k", fetchImpl, limit }), b = new ContextDev({ apiKey: "k", fetchImpl, limit });
+    await Promise.all([1, 2, 3].flatMap((i) => [a.capture(`https://a.com/${i}`), b.capture(`https://b.com/${i}`)]));
+    assert.strictEqual(peak, n);
   }
 });
