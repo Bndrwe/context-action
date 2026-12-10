@@ -310,9 +310,11 @@ function renderShot(A, B, group, { maxCrop, margin, minWidth }) {
   return {
     count: group.length,
     y: group[0].after.y,
+    added: group.some((c) => !c.before.h), // Production gets a dashed marker where new content goes
+    removed: group.some((c) => !c.after.h), // Preview gets a dashed marker where content used to be
     desc: (() => { const d = [...new Set(group.map(describeChange))]; return d.length === 1 && group.length > 1 ? `${d[0]} (${group.length} spots)` : d.join("; "); })(),
-    before: renderCrop(A, ca, group.map((c) => ({ x: c.x, y: c.before.y, w: c.w, h: c.before.h }))),
-    after: renderCrop(B, cb, group.map((c) => ({ x: c.x, y: c.after.y, w: c.w, h: c.after.h }))),
+    before: renderCrop(A, ca, group.map((c) => ({ x: c.x, y: c.before.y, w: c.w, h: c.before.h, label: !c.before.h ? "ADDED HERE" : !c.after.h ? "REMOVED" : "CHANGED" }))),
+    after: renderCrop(B, cb, group.map((c) => ({ x: c.x, y: c.after.y, w: c.w, h: c.after.h, label: !c.after.h ? "REMOVED HERE" : !c.before.h ? "NEW" : "CHANGED" }))),
   };
 }
 
@@ -349,10 +351,34 @@ export function summarizeText(t, max = 8) {
   return [...out.slice(0, max), ...(extra > 0 ? [`…and more (see text changes below)`] : [])];
 }
 
+// 5x7 pixel font, just the letters the labels use, so no font files are needed.
+const GLYPHS = {
+  A: "01110100011000111111100011000110001", C: "01110100011000010000100001000101110", D: "11110100011000110001100011000111110",
+  E: "11111100001000011110100001000011111", G: "01110100011000010111100011000101111", H: "10001100011000111111100011000110001",
+  M: "10001110111010110101100011000110001", N: "10001110011010110011100011000110001", O: "01110100011000110001100011000101110",
+  R: "11110100011000111110101001001010001", V: "10001100011000110001100010101000100", W: "10001100011000110101101011010101010",
+  " ": "00000000000000000000000000000000000",
+};
+
+// A filled tag in the frame color with the label in white, just above the frame (or inside it at the top edge).
+function drawLabel(out, text, x, y0, s, t) {
+  const pad = 3 * s, w = text.length * 6 * s - s + 2 * pad, h = 7 * s + 2 * pad;
+  const x0 = Math.max(0, Math.min(x, out.width - w));
+  const ty = y0 - h >= 0 ? y0 - h : Math.min(out.height - h, Math.max(0, y0) + t);
+  const put = (px, py, r, g, b) => { if (px >= 0 && py >= 0 && px < out.width && py < out.height) { const i = (py * out.width + px) * 4; out.data[i] = r; out.data[i + 1] = g; out.data[i + 2] = b; out.data[i + 3] = 255; } };
+  for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) put(x0 + xx, ty + yy, 235, 40, 90);
+  [...text].forEach((ch, n) => {
+    const g = GLYPHS[ch] || GLYPHS[" "];
+    for (let gy = 0; gy < 7; gy++) for (let gx = 0; gx < 5; gx++) if (g[gy * 5 + gx] === "1")
+      for (let sy = 0; sy < s; sy++) for (let sx = 0; sx < s; sx++) put(x0 + pad + n * 6 * s + gx * s + sx, ty + pad + gy * s + sy, 255, 255, 255);
+  });
+}
+
 function renderCrop(img, crop, boxes) {
   const out = new PNG({ width: crop.w, height: Math.max(1, crop.h) });
   if (crop.h > 0) PNG.bitblt(img, out, crop.x, crop.y, crop.w, crop.h, 0, 0);
   const t = Math.max(3, Math.round(crop.w / 400));
+  const labels = [];
   const set = (x, y) => { if (x >= 0 && y >= 0 && x < out.width && y < out.height) { const i = (y * out.width + x) * 4; out.data[i] = 235; out.data[i + 1] = 40; out.data[i + 2] = 90; out.data[i + 3] = 255; } };
   for (const r of boxes) {
     // A zero-height box means rows were added or removed here: draw a marker line.
@@ -362,11 +388,22 @@ function renderCrop(img, crop, boxes) {
     // Where the crop has no room outside (page edges, or a change taller than the crop), fall back to the
     // inside edge so every side of the frame is still drawn.
     if (r.h) { const pad = t + 6; x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(crop.w, x1 + pad); y1 = Math.min(crop.h, y1 + pad); }
+    if (!r.h) {
+      // Insertion point: a dashed line with end caps, so it reads as a marker rather than part of the page.
+      const mid = r.y - crop.y, cap = 4 * t;
+      for (let x = x0; x < x1; x++) if ((x - x0) % 24 < 14) for (let k = -1; k <= t; k++) set(x, mid - (t >> 1) + k);
+      for (const cx of [x0, x1 - 1]) for (let y = mid - cap; y <= mid + cap; y++) for (let k = 0; k < t; k++) set(cx + (cx === x0 ? k : -k), y);
+      if (r.label) labels.push([r.label, x0, mid - cap]);
+      continue;
+    }
+    if (r.label) labels.push([r.label, x0, y0]);
     for (let k = 0; k < t; k++) {
       for (let x = x0; x < x1; x++) { set(x, y0 + k); set(x, y1 - 1 - k); }
       for (let y = y0; y < y1; y++) { set(x0 + k, y); set(x1 - 1 - k, y); }
     }
   }
+  const sc = Math.max(2, Math.round(crop.w / 500));
+  for (const [text, x, y] of labels) drawLabel(out, text, x, y, sc, t);
   return PNG.sync.write(out);
 }
 
@@ -550,11 +587,11 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits, 
       ...(t && !t.lines.length ? (r.diff.shots || []).slice(0, 1) : r.diff.shots || []).flatMap((sh, i, all) => [
         `**${all.length > 1 ? `Change ${i + 1} of ${all.length}: ` : ""}${sh.desc || "Changed"}** <sub>${sh.y}px down the ${noun(r)}</sub>`,
         "",
-        "Production",
+        `Production${sh.added ? " <sub>(dashed line: where the new content goes)</sub>" : ""}`,
         "",
         `<img src="${r.images?.[`before-${i}`] || ""}" width="100%">`,
         "",
-        "Preview",
+        `Preview${sh.removed ? " <sub>(dashed line: where the removed content was)</sub>" : ""}`,
         "",
         `<img src="${r.images?.[`after-${i}`] || ""}" width="100%">`,
         "",
