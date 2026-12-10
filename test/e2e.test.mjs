@@ -338,3 +338,17 @@ test("unit: limiter keeps Context.dev requests to max-concurrent", async () => {
     assert.strictEqual(peak, n);
   }
 });
+
+test("unit: change frames clear small text and keep all four sides at page edges", () => {
+  const red = (buf) => { const p = PNG.sync.read(buf); return (x, y) => { const i = (y * p.width + x) * 4; return p.data[i] === 235 && p.data[i + 1] === 40 && p.data[i + 2] === 90; }; };
+  // A small change in the middle: the frame sits outside it, so the changed pixels stay visible.
+  const small = diffImages(png(1200, 600, { x: 500, y: 300, w: 40, h: 12, c: 0 }), png(1200, 600, { x: 500, y: 300, w: 40, h: 12, c: 3 }));
+  // Every pixel of the changed block (color c=3 → r=210, b=80) must still be visible in the crop.
+  const sp = PNG.sync.read(small.shots[0].after);
+  let visible = 0; for (let i = 0; i < sp.data.length; i += 4) if (sp.data[i] === 210 && sp.data[i + 2] === 80) visible++;
+  assert.strictEqual(visible, 40 * 12, "frame covers the changed text");
+  // A full-width change at the very top: left, right and top sides are all drawn.
+  const full = diffImages(png(800, 400, { x: 0, y: 0, w: 800, h: 60, c: 0 }), png(800, 400, { x: 0, y: 0, w: 800, h: 60, c: 3 }, { x: 10, y: 200, w: 50, h: 50, c: 1 }), { minWidth: 800 });
+  const f = red(full.shots[0].after), fp = PNG.sync.read(full.shots[0].after);
+  assert.ok(f(0, 30), "left side missing"); assert.ok(f(fp.width - 1, 30), "right side missing"); assert.ok(f(400, 0), "top side missing");
+});
