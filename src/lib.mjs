@@ -356,8 +356,10 @@ function renderCrop(img, crop, boxes) {
   const set = (x, y) => { if (x >= 0 && y >= 0 && x < out.width && y < out.height) { const i = (y * out.width + x) * 4; out.data[i] = 235; out.data[i + 1] = 40; out.data[i + 2] = 90; out.data[i + 3] = 255; } };
   for (const r of boxes) {
     // A zero-height box means rows were added or removed here: draw a marker line.
-    const y0 = r.y - crop.y - (r.h ? 0 : t), y1 = r.y - crop.y + (r.h || t), x0 = r.x - crop.x, x1 = x0 + r.w;
+    let y0 = r.y - crop.y - (r.h ? 0 : t), y1 = r.y - crop.y + (r.h || t), x0 = r.x - crop.x, x1 = x0 + r.w;
     if (y0 <= -t && x0 <= 0 && y1 >= crop.h + t && x1 >= crop.w) continue; // whole view changed: a frame adds nothing
+    // Draw the frame just outside the change so it never covers small text.
+    if (r.h) { const pad = t + 6; x0 -= pad; y0 -= pad; x1 += pad; y1 += pad; }
     for (let k = 0; k < t; k++) {
       for (let x = x0; x < x1; x++) { set(x, y0 + k); set(x, y1 - 1 - k); }
       for (let y = y0; y < y1; y++) { set(x0 + k, y); set(x1 - 1 - k, y); }
