@@ -6,13 +6,30 @@ export const DEFAULT_API = "https://api.context.dev/v1";
 
 // ---------- Context.dev ----------
 
+// Runs at most n tasks at once. Shared by the production and preview clients so the whole run never has
+// more than n Context.dev requests in flight (the free plan allows 2).
+export function limiter(n = 2) {
+  let active = 0;
+  const queue = [];
+  const next = () => { if (active < n && queue.length) { active++; queue.shift()(); } };
+  return (fn) => new Promise((resolve, reject) => {
+    queue.push(() => Promise.resolve().then(fn).then(resolve, reject).finally(() => { active--; next(); }));
+    next();
+  });
+}
+
 export class ContextDev {
-  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 1500 }) {
+  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 500, theme, retryMs = 5000, limit = limiter(2) }) {
     if (!apiKey) throw new Error("A Context.dev API key is required for screenshots. Get a free one at context.dev (no card needed).");
-    Object.assign(this, { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), fetch: fetchImpl, headers, viewport, waitFor });
+    // Every request, body included, goes through the limiter; a retry's wait happens outside it.
+    const send = (...a) => limit(async () => {
+      const r = await fetchImpl(...a);
+      const text = await r.text().catch(() => "");
+      return { ok: r.ok, status: r.status, headers: r.headers, json: async () => JSON.parse(text) };
+    });
+    Object.assign(this, { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), fetch: send, headers, viewport, waitFor, theme, retryMs });
   }
 
-  // One scrape gives us both the full-page screenshot and the page text.
   // Map URLs: every page Context.dev can find on a site.
   async mapUrls(domain, maxLinks = 100) {
     const q = new URLSearchParams({ domain, maxLinks: String(maxLinks) });
@@ -22,17 +39,20 @@ export class ContextDev {
     return (json.urls || []).map((u) => (typeof u === "string" ? u : u.url)).filter(Boolean);
   }
 
-  async capture(url, { fullPage = true } = {}) {
+  // One scrape gives us both the screenshot and the page text. `area` is "fullPage", "viewport" or
+  // { selector } (one element), as in https://docs.context.dev/scrape/screenshot.
+  async capture(url, { area = "fullPage" } = {}) {
     const body = {
       url,
       formats: { screenshot: true, markdown: true },
-      screenshotParams: { area: fullPage ? "fullPage" : "viewport", format: "png" },
+      screenshotParams: { area, format: "png" },
       markdownParams: { includeLinks: false },
       sharedParams: {
         waitFor: this.waitFor,
         dismissCookies: true,
         dismissPopups: true,
         ...(this.viewport ? { viewport: this.viewport } : {}),
+        ...(this.theme ? { theme: this.theme } : {}),
         ...(Object.keys(this.headers).length ? { headers: this.headers } : {}),
       },
       maxAgeMs: 0, // previews change; never use a cached capture
@@ -44,17 +64,25 @@ export class ContextDev {
         headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (res.status === 429 && attempt < 3) {
-        await new Promise((r) => setTimeout(r, Math.min(30, Number(res.headers.get("retry-after")) || 5) * 1000));
+      // Rate or concurrency limit (e.g. several PRs running at once on the free plan's 2 slots): back off
+      // with jitter so parallel runs don't retry in lockstep.
+      if (res.status === 429 && attempt < 8) {
+        const after = Number(res.headers.get("retry-after")) * 1000 || this.retryMs * 2 ** Math.min(attempt, 3);
+        await new Promise((r) => setTimeout(r, Math.min(30000, after) * (1 + Math.random())));
+        continue;
+      }
+      // Timeouts and server errors are usually transient: retry once.
+      if ((res.status === 408 || res.status >= 500) && attempt < 1) {
+        await new Promise((r) => setTimeout(r, this.retryMs));
         continue;
       }
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const hint = { 401: "check your API key", 402: "out of Context.dev credits", 400: "the URL must be publicly reachable" }[res.status];
-        throw new Error(`Context.dev ${res.status}${json.error_code ? ` ${json.error_code}` : ""}${hint ? ` (${hint})` : ""}`);
+        const hint = { 401: "check your API key", 402: "out of Context.dev credits", 400: "the URL must be publicly reachable", 408: "the page took too long to load" }[res.status];
+        throw new Error(`Context.dev ${res.status}${json.error_code ? ` ${json.error_code}` : ""}${hint ? ` (${hint})` : json.message ? `: ${json.message}` : ""}`);
       }
       const shot = json.screenshot || {};
-      if (!shot.success || !shot.data) throw new Error(`screenshot failed: ${shot.error_code || shot.message || "no data"}`);
+      if (!shot.success || !shot.data) throw new Error(`screenshot failed: ${[shot.error_code, shot.message].filter(Boolean).join(": ") || "no data"}`);
       return {
         png: Buffer.from(shot.data.split(",")[1], "base64"),
         markdown: json.markdown?.success ? json.markdown.data : null,
@@ -343,7 +371,8 @@ function renderCrop(img, crop, boxes) {
 export function textDiff(before, after, maxLines = 25) {
   const norm = (t) => (t || "").split("\n").map((l) => l.trim()).filter(Boolean);
   const A = norm(before), B = norm(after);
-  if (A.length * B.length > 4_000_000) return { added: null, removed: null, lines: [] };
+  // Too big to diff line by line: say so rather than reporting "no text changed".
+  if (A.length * B.length > 4_000_000) return null;
   const dp = Array.from({ length: A.length + 1 }, () => new Uint32Array(B.length + 1));
   for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--) dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
   const lines = [];
@@ -404,17 +433,47 @@ export function routesFromRepoFiles(files) {
 
 // Keep only same-site page paths (no assets or API routes), "/" first, then shallow pages first.
 export function normalizePages(urls, baseUrl, first = []) {
-  const host = new URL(baseUrl).host;
+  // Map often returns www.example.com links for example.com (or the other way round): treat them as one site.
+  const site = (h) => h.replace(/^www\./, "");
+  const host = site(new URL(baseUrl).host);
   const out = new Set();
   for (const u of [...first, ...urls]) {
     let path;
-    try { const x = new URL(u, baseUrl); if (x.host !== host) continue; path = x.pathname; } catch { continue; }
+    try { const x = new URL(u, baseUrl); if (site(x.host) !== host) continue; path = x.pathname.replace(/\/index\.html?$/i, "/"); } catch { continue; }
     if (/^\/(api|_next|_vercel)(\/|$)/.test(path) || /\.(?!html?$)[a-z0-9]{2,5}$/i.test(path)) continue;
     if (path.length > 1) path = path.replace(/\/$/, "") || "/";
     out.add(path);
   }
+  first = first.map((p) => normalizePath(p, baseUrl));
   const rest = [...out].filter((p) => p !== "/" && !first.includes(p)).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
   return [...new Set([...(out.has("/") ? ["/"] : []), ...first.filter((p) => out.has(p)), ...rest])];
+}
+
+// "fullPage" (default), "viewport", or a CSS selector for one element.
+export function parseArea(value) {
+  const v = String(value || "").trim();
+  if (!v || /^full[-_ ]?page$|^full$/i.test(v)) return "fullPage";
+  if (/^viewport$/i.test(v)) return "viewport";
+  return { selector: v };
+}
+export const areaLabel = (a) => (typeof a === "object" ? a.selector : a === "viewport" ? "viewport" : "");
+
+// "PATH AREA" lines, e.g. "/pricing #plans" or "/ viewport". Keys are normalized like page paths.
+export function parseAreas(text, baseUrl) {
+  const out = new Map();
+  for (const line of parsePages(text)) {
+    const m = line.match(/^(\S+)\s+(.+)$/);
+    if (!m) throw new Error(`areas: "${line}" should be a path then an area, e.g. "/pricing #plans".`);
+    out.set(normalizePath(m[1], baseUrl), parseArea(m[2]));
+  }
+  return out;
+}
+
+export function normalizePath(p, baseUrl) {
+  let path;
+  try { path = new URL(p, baseUrl).pathname; } catch { return p; }
+  path = path.replace(/\/index\.html?$/i, "/");
+  return path.length > 1 ? path.replace(/\/$/, "") || "/" : path;
 }
 
 export function parsePages(text) {
@@ -445,23 +504,32 @@ export const slug = (p) => (p.replace(/^https?:\/\//, "").replace(/[^a-zA-Z0-9]+
 
 // ---------- Report ----------
 
-export function buildReport(results, { threshold, baseUrl, previewUrl, credits }) {
+// A page counts as changed when enough pixels changed, or when its text changed at all: a one-word copy
+// edit can be far below the pixel threshold but is exactly what a reviewer wants to see.
+export const commentKey = (key) => `<!-- context-visual-diff:${String(key).replace(/--/g, "")} -->`;
+
+// Text that changed with no visible pixel change still counts (e.g. content hidden behind an intro overlay).
+export const isChanged = (r, threshold) => !r.error && (r.diff.percent >= threshold || r.text?.lines?.length > 0);
+
+export function buildReport(results, { threshold, baseUrl, previewUrl, credits, key }) {
   // Pages whose text changed first: those are almost always real edits. Pixel-only changes can be animation.
-  const changed = results.filter((r) => !r.error && r.diff.percent >= threshold).sort((a, b) => (b.text?.lines?.length ? 1 : 0) - (a.text?.lines?.length ? 1 : 0) || b.diff.percent - a.diff.percent);
-  const same = results.filter((r) => !r.error && r.diff.percent < threshold);
+  const changed = results.filter((r) => isChanged(r, threshold)).sort((a, b) => (b.text?.lines?.length ? 1 : 0) - (a.text?.lines?.length ? 1 : 0) || b.diff.percent - a.diff.percent);
+  const same = results.filter((r) => !r.error && !isChanged(r, threshold));
   const errors = results.filter((r) => r.error);
-  const L = [MARKER, "## Visual changes", ""];
+  // The key marker lets comment-mode: update find this job's own comment, not another workflow's or job's.
+  const L = [MARKER, ...(key ? [commentKey(key)] : []), "## Visual changes", ""];
   if (!results.length) {
     L.push("No pages to compare. Set `pages`, or turn on `detect-pages` for a Next.js app.");
     return L.join("\n");
   }
   const ok = results.length - errors.length;
+  const noun = (r) => (r.area && typeof r.area === "object" ? "element" : r.area === "viewport" ? "screen" : "page");
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
   L.push(
     errors.length === results.length
       ? `⚠️ **Couldn't compare any pages.** Nothing was checked, so this is not a pass. See the errors below.`
       : changed.length
-        ? `**${changed.length} of ${ok}** page${ok > 1 ? "s" : ""} look different on the preview compared with production.${errors.length ? ` ⚠️ ${plural(errors.length, "page")} couldn't be compared.` : ""}`
+        ? `**${changed.length} of ${ok}** page${ok > 1 ? "s look" : " looks"} different on the preview compared with production.${errors.length ? ` ⚠️ ${plural(errors.length, "page")} couldn't be compared.` : ""}`
         : errors.length
           ? `No visual changes on ${plural(ok, "page")}, but ⚠️ ${plural(errors.length, "page")} couldn't be compared.`
           : `No visual changes on ${plural(ok, "page")}. ✅`,
@@ -472,11 +540,11 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
   for (const r of changed) {
     const t = r.text;
     L.push(
-      `### \`${r.path}\` · ${r.diff.percent.toFixed(1)}% of the page changed${r.diff.heightChange ? ` · page ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
+      `### \`${r.path}\`${r.aliases?.length ? ` (same page as ${r.aliases.map((a) => `\`${a}\``).join(", ")})` : ""}${r.area && typeof r.area === "object" ? ` (\`${r.area.selector}\`)` : ""} · ${r.diff.percent >= 0.1 ? r.diff.percent.toFixed(1) : r.diff.percent > 0 ? "<0.1" : "0"}% of the ${noun(r)} changed${r.diff.heightChange ? ` · ${noun(r)} ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
       "",
-      ...(summarizeText(t).length ? ["**What changed**", "", ...summarizeText(t).map((x) => `- ${x}`), ""] : t && !t.lines.length ? ["<sub>No text changed on this page, so this may be animation or a style change.</sub>", ""] : []),
+      ...(summarizeText(t).length ? [`**What changed${r.area && typeof r.area === "object" ? " on the page" : ""}**`, "", ...summarizeText(t).map((x) => `- ${x}`), ""] : t && !t.lines.length ? ["<sub>No text changed on this page, so this may be animation or a style change.</sub>", ""] : []),
       ...(t && !t.lines.length ? (r.diff.shots || []).slice(0, 1) : r.diff.shots || []).flatMap((sh, i, all) => [
-        `**${all.length > 1 ? `Change ${i + 1} of ${all.length}: ` : ""}${sh.desc || "Changed"}** <sub>${sh.y}px down the page</sub>`,
+        `**${all.length > 1 ? `Change ${i + 1} of ${all.length}: ` : ""}${sh.desc || "Changed"}** <sub>${sh.y}px down the ${noun(r)}</sub>`,
         "",
         "Production",
         "",
@@ -487,6 +555,7 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
         `<img src="${r.images?.[`after-${i}`] || ""}" width="100%">`,
         "",
       ]),
+      ...(t?.lines?.length && !r.diff.shots?.length ? ["<sub>The text changed but the screenshots look the same, so the change may be hidden (behind an overlay, below a scroll lock, or off screen).</sub>", ""] : []),
       ...(t && !t.lines.length && r.diff.shots?.length > 1 ? [`<sub>${r.diff.shots.length - 1} more spots like this. Full screenshots are in the run's artifacts.</sub>`, ""] : []),
       ...(r.diff.hiddenChanges > 0 && !(t && !t.lines.length) ? [`<sub>${r.diff.hiddenChanges} more change${r.diff.hiddenChanges === 1 ? "" : "s"} further down. Full screenshots are in the run's artifacts.</sub>`, ""] : [])
     );
@@ -494,7 +563,7 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits }
       L.push(`<details><summary>Text changes (+${t.added} / −${t.removed} lines)</summary>`, "", "```diff", ...t.lines.map((l) => l.slice(0, 200)), ...(t.truncated ? ["…"] : []), "```", "", "</details>", "");
     }
   }
-  if (same.length) L.push(`Unchanged: ${same.map((r) => `\`${r.path}\``).join(", ")}`, "");
+  if (same.length) L.push(`Unchanged: ${same.map((r) => [r.path, ...(r.aliases || [])].map((p) => `\`${p}\``).join(" = ")).join(", ")}`, "");
   if (errors.length) L.push(`⚠️ Couldn't compare: ${errors.map((r) => `\`${r.path}\` (${r.error})`).join("; ")}`, "");
   L.push(`<sub>Screenshots by [Context.dev](https://context.dev)${credits ? ` · ${credits} credits used` : ""}</sub>`);
   return L.join("\n");
