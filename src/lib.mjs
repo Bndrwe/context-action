@@ -508,7 +508,8 @@ export const slug = (p) => (p.replace(/^https?:\/\//, "").replace(/[^a-zA-Z0-9]+
 // edit can be far below the pixel threshold but is exactly what a reviewer wants to see.
 export const commentKey = (key) => `<!-- context-visual-diff:${String(key).replace(/--/g, "")} -->`;
 
-export const isChanged = (r, threshold) => !r.error && (r.diff.percent >= threshold || (r.text?.lines?.length > 0 && r.diff.percent > 0));
+// Text that changed with no visible pixel change still counts (e.g. content hidden behind an intro overlay).
+export const isChanged = (r, threshold) => !r.error && (r.diff.percent >= threshold || r.text?.lines?.length > 0);
 
 export function buildReport(results, { threshold, baseUrl, previewUrl, credits, key }) {
   // Pages whose text changed first: those are almost always real edits. Pixel-only changes can be animation.
@@ -539,7 +540,7 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits, 
   for (const r of changed) {
     const t = r.text;
     L.push(
-      `### \`${r.path}\`${r.area && typeof r.area === "object" ? ` (\`${r.area.selector}\`)` : ""} · ${r.diff.percent.toFixed(1)}% of the ${noun(r)} changed${r.diff.heightChange ? ` · ${noun(r)} ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
+      `### \`${r.path}\`${r.area && typeof r.area === "object" ? ` (\`${r.area.selector}\`)` : ""} · ${r.diff.percent >= 0.1 ? r.diff.percent.toFixed(1) : r.diff.percent > 0 ? "<0.1" : "0"}% of the ${noun(r)} changed${r.diff.heightChange ? ` · ${noun(r)} ${Math.abs(r.diff.heightChange)}px ${r.diff.heightChange > 0 ? "taller" : "shorter"}` : ""}`,
       "",
       ...(summarizeText(t).length ? [`**What changed${r.area && typeof r.area === "object" ? " on the page" : ""}**`, "", ...summarizeText(t).map((x) => `- ${x}`), ""] : t && !t.lines.length ? ["<sub>No text changed on this page, so this may be animation or a style change.</sub>", ""] : []),
       ...(t && !t.lines.length ? (r.diff.shots || []).slice(0, 1) : r.diff.shots || []).flatMap((sh, i, all) => [
@@ -554,6 +555,7 @@ export function buildReport(results, { threshold, baseUrl, previewUrl, credits, 
         `<img src="${r.images?.[`after-${i}`] || ""}" width="100%">`,
         "",
       ]),
+      ...(t?.lines?.length && !r.diff.shots?.length ? ["<sub>The text changed but the screenshots look the same, so the change may be hidden (behind an overlay, below a scroll lock, or off screen).</sub>", ""] : []),
       ...(t && !t.lines.length && r.diff.shots?.length > 1 ? [`<sub>${r.diff.shots.length - 1} more spots like this. Full screenshots are in the run's artifacts.</sub>`, ""] : []),
       ...(r.diff.hiddenChanges > 0 && !(t && !t.lines.length) ? [`<sub>${r.diff.hiddenChanges} more change${r.diff.hiddenChanges === 1 ? "" : "s"} further down. Full screenshots are in the run's artifacts.</sub>`, ""] : [])
     );

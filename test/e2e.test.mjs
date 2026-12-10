@@ -270,6 +270,9 @@ test("unit: a small copy edit counts as a change even under the pixel threshold"
   assert.match(rep, /Changed “Writing” → “Essay”/);
   const still = buildReport([{ ...r, text: textDiff("A", "A") }], { threshold: 0.5, baseUrl: "https://a.com", previewUrl: "https://b.com" });
   assert.match(still, /No visual changes/);
+  const hidden = buildReport([{ ...r, diff: { percent: 0, heightChange: 0, shots: [], hiddenChanges: 0 } }], { threshold: 0.5, baseUrl: "https://a.com", previewUrl: "https://b.com" });
+  assert.match(hidden, /0% of the page changed/);
+  assert.match(hidden, /may be hidden/);
 });
 
 test("e2e: comment-mode update edits only this job's comment; 429s back off and retry", async () => {
