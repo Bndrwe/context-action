@@ -113,7 +113,7 @@ async function main() {
   const threshold = num("threshold", 0.5);
   const maxPages = num("max-pages", 10);
   const [vw, vh] = input("viewport", "1440x900").toLowerCase().split("x").map(Number);
-  const wait = input("wait", "1500");
+  const wait = input("wait", "500");
   const theme = input("theme").toLowerCase();
   if (theme && !["light", "dark"].includes(theme)) throw new Error("theme must be light or dark.");
   let headers = {};

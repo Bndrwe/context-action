@@ -19,7 +19,7 @@ export function limiter(n = 2) {
 }
 
 export class ContextDev {
-  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 1500, theme, retryMs = 5000, limit = limiter(2) }) {
+  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 500, theme, retryMs = 5000, limit = limiter(2) }) {
     if (!apiKey) throw new Error("A Context.dev API key is required for screenshots. Get a free one at context.dev (no card needed).");
     // Every request, body included, goes through the limiter; a retry's wait happens outside it.
     const send = (...a) => limit(async () => {

@@ -63,7 +63,7 @@ inputs:
   wait:
     description: "How long to wait before capturing: milliseconds (up to 30000) or a CSS selector to wait for."
     required: false
-    default: "1500"
+    default: "500"
   preview-headers:
     description: 'JSON headers sent when capturing the preview, e.g. {"x-vercel-protection-bypass": "..."}.'
     required: false

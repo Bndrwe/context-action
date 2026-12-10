@@ -97,7 +97,7 @@ An element selector must match exactly one visible element on both sites, or tha
 | `max-concurrent` | `2` | Most Context.dev requests at once. `1` captures strictly one at a time |
 | `viewport` | `1440x900` | Capture viewport, e.g. `390x844` for mobile |
 | `theme` | browser default | `light` or `dark` |
-| `wait` | `1500` | Milliseconds to wait before capturing, or a CSS selector to wait for |
+| `wait` | `500` | Milliseconds to wait before capturing (Context.dev also waits for CSS animations to settle), or a CSS selector to wait for |
 | `vercel-bypass-secret` | empty | Vercel Protection Bypass for Automation secret |
 | `preview-headers` | empty | JSON headers for the preview only, e.g. a Vercel protection bypass |
 | `assets-branch` | `visual-diff-assets` | Where screenshots are stored |
