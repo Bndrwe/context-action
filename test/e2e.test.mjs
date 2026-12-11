@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
-import { limiter, ContextDev, parseArea, parseAreas, routesFromRepoFiles, normalizePages, summarizeText, vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
+import { withParam, limiter, ContextDev, parseArea, parseAreas, routesFromRepoFiles, normalizePages, summarizeText, vercelSlug, waitForStatus, diffImages, textDiff, nextRoutesFromFiles, buildReport, MARKER } from "../src/lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${s.address().port}`)));
@@ -245,9 +245,9 @@ test("e2e: area, areas and screenshot options reach Context.dev; pending deploym
     assert.match(r.out, /Deployment is pending/);
     assert.strictEqual(calls.length, 0);
 
-    r = await run({}, { INPUT_PAGES: "/\n/about", INPUT_AREA: "main", INPUT_AREAS: "/pricing/ #plans\n/about viewport", INPUT_VIEWPORT: "390x844", INPUT_THEME: "dark", INPUT_WAIT: "#ready", INPUT_IGNORE: "#clock\n  .quote, .ad  \n" });
+    r = await run({}, { INPUT_PAGES: "/\n/about", INPUT_AREA: "main", INPUT_AREAS: "/pricing/ #plans\n/about viewport", INPUT_VIEWPORT: "390x844", INPUT_THEME: "dark", INPUT_WAIT: "#ready", "INPUT_SCREENSHOT-PARAM": "visual-diff" });
     assert.strictEqual(r.code, 0, r.out);
-    const area = (u) => calls.find((c) => c.url === u).screenshotParams.area;
+    const area = (u) => calls.find((c) => c.url.split("?")[0] === u).screenshotParams.area;
     assert.deepStrictEqual(area("https://acme.com/"), { selector: "main" });
     assert.strictEqual(area("https://pr.acme.dev/about"), "viewport");
     assert.deepStrictEqual(area("https://pr.acme.dev/pricing"), { selector: "#plans" }, "pages named in areas are compared");
@@ -255,7 +255,7 @@ test("e2e: area, areas and screenshot options reach Context.dev; pending deploym
     assert.deepStrictEqual(calls[0].sharedParams.viewport, { width: 390, height: 844 });
     assert.strictEqual(calls[0].sharedParams.theme, "dark");
     assert.strictEqual(calls[0].sharedParams.waitFor, "#ready");
-    assert.ok(calls.every((c) => JSON.stringify(c.sharedParams.excludeSelectors) === '["#clock",".quote, .ad"]'), "ignore goes to both sites");
+    assert.ok(calls.every((c) => new URL(c.url).searchParams.get("visual-diff") === "1"), "screenshot-param goes to both sites");
 
     // Two paths serving the same page are reported once.
     r = await run({}, { INPUT_PAGES: "/\n/index-copy", "INPUT_GITHUB-TOKEN": "gh" });
@@ -352,4 +352,10 @@ test("unit: change frames clear small text and keep all four sides at page edges
   const full = diffImages(png(800, 400, { x: 0, y: 0, w: 800, h: 60, c: 0 }), png(800, 400, { x: 0, y: 0, w: 800, h: 60, c: 3 }, { x: 10, y: 200, w: 50, h: 50, c: 1 }), { minWidth: 800 });
   const f = red(full.shots[0].after), fp = PNG.sync.read(full.shots[0].after);
   assert.ok(f(0, 30), "left side missing"); assert.ok(f(fp.width - 1, 30), "right side missing"); assert.ok(f(400, 0), "top side missing");
+});
+
+test("screenshot-param keeps existing query and accepts NAME=VALUE", () => {
+  assert.strictEqual(withParam("https://a.com/x?y=2", "visual-diff"), "https://a.com/x?y=2&visual-diff=1");
+  assert.strictEqual(withParam("https://a.com/", "mode=shot"), "https://a.com/?mode=shot");
+  assert.strictEqual(withParam("https://a.com/", undefined), "https://a.com/");
 });

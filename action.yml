@@ -60,8 +60,8 @@ inputs:
     description: "Render pages in light or dark mode. Empty uses the browser default."
     required: false
     default: ""
-  ignore:
-    description: "CSS selectors to leave out of every capture, one per line, e.g. a live clock or a random quote (#clock)."
+  screenshot-param:
+    description: "Query parameter added to every captured URL (NAME or NAME=VALUE), e.g. visual-diff. Your site can check for it to stop clocks, random content or animation."
     required: false
     default: ""
   wait:
@@ -138,7 +138,7 @@ runs:
         INPUT_VIEWPORT: ${{ inputs.viewport }}
         INPUT_THEME: ${{ inputs.theme }}
         INPUT_WAIT: ${{ inputs.wait }}
-        INPUT_IGNORE: ${{ inputs.ignore }}
+        INPUT_SCREENSHOT-PARAM: ${{ inputs.screenshot-param }}
         INPUT_PREVIEW-HEADERS: ${{ inputs.preview-headers }}
         INPUT_VERCEL-BYPASS-SECRET: ${{ inputs.vercel-bypass-secret }}
         INPUT_WAIT-FOR: ${{ inputs.wait-for }}

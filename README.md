@@ -75,15 +75,20 @@ An element selector must match exactly one visible element on both sites, or tha
 
 ### Clocks, timers and other things that change on every load
 
-A live clock, a countdown or a random quote looks different in every capture. List those elements in `ignore` and Context.dev removes them from both sites before the screenshot and the text are taken:
+A live clock, a countdown, a random quote or an animated background looks different in every capture. Set `screenshot-param` and the action adds it to every URL it captures, on both sites:
 
 ```yaml
-          ignore: |
-            #clock
-            .random-quote
+          screenshot-param: visual-diff   # captures /pricing?visual-diff=1
 ```
 
-The rest of the page can shift up where a removed element was, but it shifts the same way on both sites, so it doesn't show up as a change.
+Then have the page hold still when it sees it:
+
+```js
+const FREEZE = new URLSearchParams(location.search).has("visual-diff");
+clock.textContent = FREEZE ? "12:00:00 pm" : now();
+```
+
+The capture browser looks like normal Chrome, so the page can't tell on its own that it's being captured.
 
 ### Other setups
 
@@ -109,7 +114,7 @@ The rest of the page can shift up where a removed element was, but it shifts the
 | `max-concurrent` | `2` | Most Context.dev requests at once. `1` captures strictly one at a time |
 | `viewport` | `1440x900` | Capture viewport, e.g. `390x844` for mobile |
 | `theme` | browser default | `light` or `dark` |
-| `ignore` | empty | CSS selectors to remove before capture, one per line, e.g. a live clock |
+| `screenshot-param` | empty | Query parameter added to every captured URL, e.g. `visual-diff`, so the site can stop clocks and animation |
 | `wait` | `500` | Milliseconds to wait before capturing (Context.dev also waits for CSS animations to settle), or a CSS selector to wait for |
 | `vercel-bypass-secret` | empty | Vercel Protection Bypass for Automation secret |
 | `preview-headers` | empty | JSON headers for the preview only, e.g. a Vercel protection bypass |
