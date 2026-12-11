@@ -19,7 +19,7 @@ export function limiter(n = 2) {
 }
 
 export class ContextDev {
-  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 500, theme, retryMs = 5000, limit = limiter(2) }) {
+  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 500, theme, ignore = [], retryMs = 5000, limit = limiter(2) }) {
     if (!apiKey) throw new Error("A Context.dev API key is required for screenshots. Get a free one at context.dev (no card needed).");
     // Every request, body included, goes through the limiter; a retry's wait happens outside it.
     const send = (...a) => limit(async () => {
@@ -27,7 +27,7 @@ export class ContextDev {
       const text = await r.text().catch(() => "");
       return { ok: r.ok, status: r.status, headers: r.headers, json: async () => JSON.parse(text) };
     });
-    Object.assign(this, { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), fetch: send, headers, viewport, waitFor, theme, retryMs });
+    Object.assign(this, { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), fetch: send, headers, viewport, waitFor, theme, ignore, retryMs });
   }
 
   // Map URLs: every page Context.dev can find on a site.
@@ -53,6 +53,8 @@ export class ContextDev {
         dismissPopups: true,
         ...(this.viewport ? { viewport: this.viewport } : {}),
         ...(this.theme ? { theme: this.theme } : {}),
+        // Elements to leave out of the screenshot and the text, e.g. a live clock.
+        ...(this.ignore.length ? { excludeSelectors: this.ignore } : {}),
         ...(Object.keys(this.headers).length ? { headers: this.headers } : {}),
       },
       maxAgeMs: 0, // previews change; never use a cached capture

@@ -73,6 +73,18 @@ By default each page is captured full length. Context.dev can also capture just 
 
 An element selector must match exactly one visible element on both sites, or that page is reported as not compared with Context.dev's reason.
 
+### Clocks, timers and other things that change on every load
+
+A live clock, a countdown or a random quote looks different in every capture. List those elements in `ignore` and Context.dev removes them from both sites before the screenshot and the text are taken:
+
+```yaml
+          ignore: |
+            #clock
+            .random-quote
+```
+
+The rest of the page can shift up where a removed element was, but it shifts the same way on both sites, so it doesn't show up as a change.
+
 ### Other setups
 
 - **Netlify or other hosts that post GitHub deployments:** use `on: deployment_status` and leave out `preview-url`; the action reads the deployment URL and finds the PR itself.
@@ -97,6 +109,7 @@ An element selector must match exactly one visible element on both sites, or tha
 | `max-concurrent` | `2` | Most Context.dev requests at once. `1` captures strictly one at a time |
 | `viewport` | `1440x900` | Capture viewport, e.g. `390x844` for mobile |
 | `theme` | browser default | `light` or `dark` |
+| `ignore` | empty | CSS selectors to remove before capture, one per line, e.g. a live clock |
 | `wait` | `500` | Milliseconds to wait before capturing (Context.dev also waits for CSS animations to settle), or a CSS selector to wait for |
 | `vercel-bypass-secret` | empty | Vercel Protection Bypass for Automation secret |
 | `preview-headers` | empty | JSON headers for the preview only, e.g. a Vercel protection bypass |

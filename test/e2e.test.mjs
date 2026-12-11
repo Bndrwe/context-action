@@ -245,7 +245,7 @@ test("e2e: area, areas and screenshot options reach Context.dev; pending deploym
     assert.match(r.out, /Deployment is pending/);
     assert.strictEqual(calls.length, 0);
 
-    r = await run({}, { INPUT_PAGES: "/\n/about", INPUT_AREA: "main", INPUT_AREAS: "/pricing/ #plans\n/about viewport", INPUT_VIEWPORT: "390x844", INPUT_THEME: "dark", INPUT_WAIT: "#ready" });
+    r = await run({}, { INPUT_PAGES: "/\n/about", INPUT_AREA: "main", INPUT_AREAS: "/pricing/ #plans\n/about viewport", INPUT_VIEWPORT: "390x844", INPUT_THEME: "dark", INPUT_WAIT: "#ready", INPUT_IGNORE: "#clock\n  .quote, .ad  \n" });
     assert.strictEqual(r.code, 0, r.out);
     const area = (u) => calls.find((c) => c.url === u).screenshotParams.area;
     assert.deepStrictEqual(area("https://acme.com/"), { selector: "main" });
@@ -255,6 +255,7 @@ test("e2e: area, areas and screenshot options reach Context.dev; pending deploym
     assert.deepStrictEqual(calls[0].sharedParams.viewport, { width: 390, height: 844 });
     assert.strictEqual(calls[0].sharedParams.theme, "dark");
     assert.strictEqual(calls[0].sharedParams.waitFor, "#ready");
+    assert.ok(calls.every((c) => JSON.stringify(c.sharedParams.excludeSelectors) === '["#clock",".quote, .ad"]'), "ignore goes to both sites");
 
     // Two paths serving the same page are reported once.
     r = await run({}, { INPUT_PAGES: "/\n/index-copy", "INPUT_GITHUB-TOKEN": "gh" });

@@ -60,6 +60,10 @@ inputs:
     description: "Render pages in light or dark mode. Empty uses the browser default."
     required: false
     default: ""
+  ignore:
+    description: "CSS selectors to leave out of every capture, one per line, e.g. a live clock or a random quote (#clock)."
+    required: false
+    default: ""
   wait:
     description: "How long to wait before capturing: milliseconds (up to 30000) or a CSS selector to wait for."
     required: false
@@ -134,6 +138,7 @@ runs:
         INPUT_VIEWPORT: ${{ inputs.viewport }}
         INPUT_THEME: ${{ inputs.theme }}
         INPUT_WAIT: ${{ inputs.wait }}
+        INPUT_IGNORE: ${{ inputs.ignore }}
         INPUT_PREVIEW-HEADERS: ${{ inputs.preview-headers }}
         INPUT_VERCEL-BYPASS-SECRET: ${{ inputs.vercel-bypass-secret }}
         INPUT_WAIT-FOR: ${{ inputs.wait-for }}
