@@ -18,8 +18,18 @@ export function limiter(n = 2) {
   });
 }
 
+// Add a query parameter ("name" or "name=value") so the site can switch to a screenshot mode,
+// e.g. stop a live clock. Both sites get it, so it never shows up as a change.
+export function withParam(url, param) {
+  if (!param) return url;
+  const u = new URL(url);
+  const i = param.indexOf("=");
+  u.searchParams.set(i < 0 ? param : param.slice(0, i), i < 0 ? "1" : param.slice(i + 1));
+  return u.toString();
+}
+
 export class ContextDev {
-  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 500, theme, retryMs = 5000, limit = limiter(2) }) {
+  constructor({ apiKey, baseUrl = DEFAULT_API, fetchImpl = fetch, headers = {}, viewport, waitFor = 500, theme, param, retryMs = 5000, limit = limiter(2) }) {
     if (!apiKey) throw new Error("A Context.dev API key is required for screenshots. Get a free one at context.dev (no card needed).");
     // Every request, body included, goes through the limiter; a retry's wait happens outside it.
     const send = (...a) => limit(async () => {
@@ -27,7 +37,7 @@ export class ContextDev {
       const text = await r.text().catch(() => "");
       return { ok: r.ok, status: r.status, headers: r.headers, json: async () => JSON.parse(text) };
     });
-    Object.assign(this, { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), fetch: send, headers, viewport, waitFor, theme, retryMs });
+    Object.assign(this, { apiKey, baseUrl: baseUrl.replace(/\/$/, ""), fetch: send, headers, viewport, waitFor, theme, param, retryMs });
   }
 
   // Map URLs: every page Context.dev can find on a site.
@@ -42,6 +52,7 @@ export class ContextDev {
   // One scrape gives us both the screenshot and the page text. `area` is "fullPage", "viewport" or
   // { selector } (one element), as in https://docs.context.dev/scrape/screenshot.
   async capture(url, { area = "fullPage" } = {}) {
+    url = withParam(url, this.param);
     const body = {
       url,
       formats: { screenshot: true, markdown: true },
@@ -67,7 +78,8 @@ export class ContextDev {
       // Rate or concurrency limit (e.g. several PRs running at once on the free plan's 2 slots): back off
       // with jitter so parallel runs don't retry in lockstep.
       if (res.status === 429 && attempt < 8) {
-        const after = Number(res.headers.get("retry-after")) * 1000 || this.retryMs * 2 ** Math.min(attempt, 3);
+        // Retry-After is often just 1s, which other runs sharing the key can outlast; keep backing off anyway.
+        const after = Math.max(Number(res.headers.get("retry-after")) * 1000 || 0, this.retryMs * 2 ** Math.min(attempt, 3));
         await new Promise((r) => setTimeout(r, Math.min(30000, after) * (1 + Math.random())));
         continue;
       }
@@ -361,10 +373,11 @@ const GLYPHS = {
 };
 
 // A filled tag in the frame color with the label in white, just above the frame (or inside it at the top edge).
-function drawLabel(out, text, x, y0, s, t) {
+// The tag goes above the frame, else below it, and only inside it when neither fits.
+function drawLabel(out, text, x, y0, y1, s, t) {
   const pad = 3 * s, w = text.length * 6 * s - s + 2 * pad, h = 7 * s + 2 * pad;
   const x0 = Math.max(0, Math.min(x, out.width - w));
-  const ty = y0 - h >= 0 ? y0 - h : Math.min(out.height - h, Math.max(0, y0) + t);
+  const ty = y0 - h >= 0 ? y0 - h : y1 + h <= out.height ? y1 : Math.min(out.height - h, Math.max(0, y0) + t);
   const put = (px, py, r, g, b) => { if (px >= 0 && py >= 0 && px < out.width && py < out.height) { const i = (py * out.width + px) * 4; out.data[i] = r; out.data[i + 1] = g; out.data[i + 2] = b; out.data[i + 3] = 255; } };
   for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) put(x0 + xx, ty + yy, 235, 40, 90);
   [...text].forEach((ch, n) => {
@@ -393,17 +406,17 @@ function renderCrop(img, crop, boxes) {
       const mid = r.y - crop.y, cap = 4 * t;
       for (let x = x0; x < x1; x++) if ((x - x0) % 24 < 14) for (let k = -1; k <= t; k++) set(x, mid - (t >> 1) + k);
       for (const cx of [x0, x1 - 1]) for (let y = mid - cap; y <= mid + cap; y++) for (let k = 0; k < t; k++) set(cx + (cx === x0 ? k : -k), y);
-      if (r.label) labels.push([r.label, x0, mid - cap]);
+      if (r.label) labels.push([r.label, x0, mid - cap, mid + cap + 1]);
       continue;
     }
-    if (r.label) labels.push([r.label, x0, y0]);
+    if (r.label) labels.push([r.label, x0, y0, y1]);
     for (let k = 0; k < t; k++) {
       for (let x = x0; x < x1; x++) { set(x, y0 + k); set(x, y1 - 1 - k); }
       for (let y = y0; y < y1; y++) { set(x0 + k, y); set(x1 - 1 - k, y); }
     }
   }
   const sc = Math.max(2, Math.round(crop.w / 500));
-  for (const [text, x, y] of labels) drawLabel(out, text, x, y, sc, t);
+  for (const [text, x, y, yb] of labels) drawLabel(out, text, x, y, yb, sc, t);
   return PNG.sync.write(out);
 }
 

@@ -127,7 +127,7 @@ async function main() {
 
   const maxConcurrent = num("max-concurrent", 2);
   if (maxConcurrent < 1 || !Number.isInteger(maxConcurrent)) throw new Error("max-concurrent must be a whole number, 1 or more.");
-  const opts = { limit: limiter(maxConcurrent), apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 }, waitFor: /^\d+$/.test(wait) ? Number(wait) : wait, theme: theme || undefined, retryMs: Number(process.env.CVD_RETRY_MS || 5000) };
+  const opts = { limit: limiter(maxConcurrent), apiKey, baseUrl: process.env.CONTEXT_DEV_API_URL || undefined, viewport: { width: vw || 1440, height: vh || 900 }, waitFor: /^\d+$/.test(wait) ? Number(wait) : wait, theme: theme || undefined, param: input("screenshot-param") || undefined, retryMs: Number(process.env.CVD_RETRY_MS || 5000) };
   const prod = new ContextDev(opts);
   const prev = new ContextDev({ ...opts, headers });
   // What to capture on each page: the area input for all pages, viewport-pages and areas per page.
