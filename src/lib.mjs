@@ -78,7 +78,8 @@ export class ContextDev {
       // Rate or concurrency limit (e.g. several PRs running at once on the free plan's 2 slots): back off
       // with jitter so parallel runs don't retry in lockstep.
       if (res.status === 429 && attempt < 8) {
-        const after = Number(res.headers.get("retry-after")) * 1000 || this.retryMs * 2 ** Math.min(attempt, 3);
+        // Retry-After is often just 1s, which other runs sharing the key can outlast; keep backing off anyway.
+        const after = Math.max(Number(res.headers.get("retry-after")) * 1000 || 0, this.retryMs * 2 ** Math.min(attempt, 3));
         await new Promise((r) => setTimeout(r, Math.min(30000, after) * (1 + Math.random())));
         continue;
       }
